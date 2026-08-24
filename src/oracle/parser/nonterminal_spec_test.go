@@ -147,17 +147,15 @@ var nonterminalSpecs = []struct {
 func TestNonterminalEvents(t *testing.T) {
 	for _, s := range nonterminalSpecs {
 		t.Run(s.fn+"/"+s.src, func(t *testing.T) {
-			expects(t, func(t *testing.T) {
-				p := parserFor(t, s.src)
-				s.call(p)
-				if got := events(p.events); got != s.want {
-					t.Errorf("events\n got %s\nwant %s", got, s.want)
-				}
-				if p.pos != len(p.tokens) {
-					t.Errorf("stopped at token %d of %d: a nonterminal consumes the whole of what "+
-						"it matched", p.pos, len(p.tokens))
-				}
-			})
+			p := parserFor(t, s.src)
+			s.call(p)
+			if got := events(p.events); got != s.want {
+				t.Errorf("events\n got %s\nwant %s", got, s.want)
+			}
+			if p.pos != len(p.tokens) {
+				t.Errorf("stopped at token %d of %d: a nonterminal consumes the whole of what "+
+					"it matched", p.pos, len(p.tokens))
+			}
 		})
 	}
 }
@@ -186,32 +184,28 @@ func TestPredicatesDecideWithoutConsuming(t *testing.T) {
 		{"assignTargetAhead", (*parser).assignTargetAhead, "&x = 1", false},
 	} {
 		t.Run(c.fn+"/"+c.src, func(t *testing.T) {
-			expects(t, func(t *testing.T) {
-				p := parserFor(t, c.src)
-				before := p.pos
-				if got := c.call(p); got != c.want {
-					t.Errorf("%s on %q is %v, want %v", c.fn, c.src, got, c.want)
-				}
-				if p.pos != before || len(p.events) != 0 {
-					t.Errorf("%s consumed: pos %d → %d, %d events", c.fn, before, p.pos, len(p.events))
-				}
-			})
+			p := parserFor(t, c.src)
+			before := p.pos
+			if got := c.call(p); got != c.want {
+				t.Errorf("%s on %q is %v, want %v", c.fn, c.src, got, c.want)
+			}
+			if p.pos != before || len(p.events) != 0 {
+				t.Errorf("%s consumed: pos %d → %d, %d events", c.fn, before, p.pos, len(p.events))
+			}
 		})
 	}
 }
 
 func TestIsPathSegmentAdmitsEveryKeyword(t *testing.T) {
-	expects(t, func(t *testing.T) {
-		for _, k := range []token.Kind{token.Ident, token.Wildcard, token.KwLet, token.KwModuleof} {
-			if !isPathSegment(k) {
-				t.Errorf("isPathSegment(%s) is false; a path segment is an IDENT, a WILDCARD, or "+
-					"any keyword (R252)", k)
-			}
+	for _, k := range []token.Kind{token.Ident, token.Wildcard, token.KwLet, token.KwModuleof} {
+		if !isPathSegment(k) {
+			t.Errorf("isPathSegment(%s) is false; a path segment is an IDENT, a WILDCARD, or "+
+				"any keyword (R252)", k)
 		}
-		for _, k := range []token.Kind{token.Semicolon, token.Plus, token.IntDec} {
-			if isPathSegment(k) {
-				t.Errorf("isPathSegment(%s) is true", k)
-			}
+	}
+	for _, k := range []token.Kind{token.Semicolon, token.Plus, token.IntDec} {
+		if isPathSegment(k) {
+			t.Errorf("isPathSegment(%s) is true", k)
 		}
-	})
+	}
 }

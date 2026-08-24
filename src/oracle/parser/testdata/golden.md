@@ -121,7 +121,7 @@ nonterminal that passes through with a single child collapses, for one of two re
 
 **Pure alternations**, *computed from the grammar rather than listed*. A nonterminal whose every
 production is one symbol — `AssignOp`, `CompOp`, `WordOp`, `BindingKw`, `MatchKw`, `Keyword`,
-`TopLevelItem`, `BlockItem`, `PathSegment`, `Literal`, `IntLit`, `StringLit` and their kin — is
+`TopLevelItem`, `BlockItem`, `PathSegment`, `Literal`, `IntLit`, `BytesLit` and their kin — is
 pure **dispatch**: its name says which of several shapes follows, and the child it yields already
 says the same thing. Nothing else about the grammar distinguishes them, which is what makes the
 set computable (`ebnf.PureAlternations`) instead of a list somebody maintains — a new operator

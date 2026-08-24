@@ -44,7 +44,9 @@ func Parse(f *source.File, tokens []token.Token) (*Tree, []diagnostic.Diagnostic
 // File opened and closed here, indices ascending and never trivia, and every non-trivia token
 // consumed, one that could not be placed having gone **into** an Error node rather than past it.
 func parse(f *source.File, tokens []token.Token) (eventStream, []diagnostic.Diagnostic) {
-	panic("parser: parse is unimplemented")
+	p := newParser(f, tokens)
+	p.file()
+	return p.events, p.diags
 }
 
 // parser is one file's parse in progress. The tree is the builder's; stack is bookkeeping over
@@ -56,11 +58,18 @@ type parser struct {
 	events eventStream
 	stack  []marker // open nodes, so complete and precede can check their arguments
 	diags  []diagnostic.Diagnostic
+	// §7.6's settled rule, never two reports at one token position: 1+the index last
+	// reported, so the zero value means none.
+	reported int
 }
 
 // newParser does one thing beyond assignment: it puts the cursor on the first non-trivia token.
 // Every later advance maintains pos's invariant and nothing else establishes it, so a file
 // opening with a shebang or a licence comment would otherwise start the parse on trivia.
 func newParser(f *source.File, tokens []token.Token) *parser {
-	panic("parser: newParser is unimplemented")
+	p := &parser{f: f, tokens: tokens}
+	for p.pos < len(tokens) && tokens[p.pos].IsTrivia() {
+		p.pos++
+	}
+	return p
 }

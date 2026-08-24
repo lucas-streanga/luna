@@ -20,5 +20,13 @@ import "luna/oracle/token"
 // Termination needs no argument beyond the loop: every iteration past the first consumes a comma,
 // so the list advances even when item consumes nothing (§6.4).
 func (p *parser) commaList(k Kind, closer token.Kind, item func()) {
-	panic("parser: commaList is unimplemented")
+	m := p.open(k)
+	item()
+	for p.eat(token.Comma) {
+		if p.atEnd() || p.at(closer) {
+			break
+		}
+		item()
+	}
+	p.complete(m)
 }

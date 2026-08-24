@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"luna/internal/ebnf"
-	"luna/oracle/diagnostic"
 	"luna/oracle/parser"
 )
 
@@ -146,17 +145,9 @@ func TestGoldenFilesRoundTrip(t *testing.T) {
 // and the CST reconstructs the source.** All three, because they fail differently: a wrong Kind
 // shows in the tree, a spurious recovery shows in the diagnostics, and a dropped token shows only
 // in the reconstruction.
-//
-// While `parse` is unimplemented the case is reported **pending**, which is not a skip: the panic
-// must be exactly parse's sentinel, so the moment a body lands every golden becomes a live
-// comparison and a wrong one fails here. Anything else propagates.
 func assertParserAgrees(t *testing.T, c *parser.Golden, lexed *parser.LexedGolden) {
 	t.Helper()
-	tree, diags, pending := parseGolden(lexed)
-	if pending {
-		t.Log("pending on parse")
-		return
-	}
+	tree, diags := parser.Parse(lexed.File, lexed.Tokens)
 	if len(diags) != 0 {
 		t.Errorf("%d diagnostics on a case the grammar derives; a clean golden raises none:\n%v",
 			len(diags), diags)
@@ -172,21 +163,4 @@ func assertParserAgrees(t *testing.T, c *parser.Golden, lexed *parser.LexedGolde
 		t.Errorf("the tree reconstructs %q, want %q — losslessness is the leaves concatenated",
 			got, c.Source)
 	}
-}
-
-// parseGolden runs the parser, reporting pending on parse's own sentinel and nothing else.
-func parseGolden(lexed *parser.LexedGolden) (tree *parser.Tree, diags []diagnostic.Diagnostic, pending bool) {
-	defer func() {
-		v := recover()
-		if v == nil {
-			return
-		}
-		if s, ok := v.(string); ok && s == "parser: parse is unimplemented" {
-			pending = true
-			return
-		}
-		panic(v)
-	}()
-	tree, diags = parser.Parse(lexed.File, lexed.Tokens)
-	return tree, diags, false
 }

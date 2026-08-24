@@ -38,28 +38,10 @@ type parseRun struct {
 
 // runParse drives one lexed source through parse, splice and build.
 //
-// **Nil is pending, and pending is not a skip.** The recovered value must be a scaffold sentinel
-// whose name `scaffoldStubs` still agrees is unwritten, so a body that panics with a stale one
-// fails loudly and every caller here becomes a live assertion the moment the table empties. The
-// name is not pinned to `parse`, since Phase 2 lands bodies one nonterminal at a time and a
-// target unusable until the last of them is a target nobody runs.
-//
-// Anything else propagates, which is what makes it a finding. A Bug carries a stack, and §7.8's
-// claim is that no input reaches one, so catching it here would discard the report and answer the
-// question in the same move.
-func runParse(f *source.File, tokens []token.Token) (run *parseRun) {
-	defer func() {
-		v := recover()
-		if v == nil {
-			return
-		}
-		if name, ok := scaffoldPanic(v); ok && scaffoldStubs[name] {
-			run = nil
-			return
-		}
-		panic(v)
-	}()
-
+// Nothing is recovered here, which is what makes a panic a finding: a Bug carries a stack, and
+// §7.8's claim is that no input reaches one, so catching it would discard the report and answer
+// the question in the same move.
+func runParse(f *source.File, tokens []token.Token) *parseRun {
 	events, diags := parse(f, tokens)
 	spliced := splice(tokens, events)
 	return &parseRun{
@@ -88,10 +70,6 @@ func checkParse(t *testing.T, src string) bool {
 	tokens, _ := lexer.Lex(f)
 
 	run := runParse(f, tokens)
-	if run == nil {
-		return true
-	}
-
 	reports := probe(func(r reporter) {
 		assertSpliceInvariants(r, run.tokens, run.unspliced, run.events)
 		assertTreeInvariants(r, run.tree, run.tokens, src)
@@ -144,14 +122,6 @@ func FuzzParse(f *testing.F) {
 // corpus and nothing else unless -fuzz is passed. Sharing checkParse is what keeps them together.
 func TestRandomParse(t *testing.T) {
 	r := rng(0x5eed) // fixed, so a reported failure reproduces by rerunning
-
-	// While the scaffold stands, every case below is pending and reports nothing. Said out loud,
-	// because a run that found nothing and a run that checked nothing read identically otherwise.
-	if lexed, err := LexGolden("pending.luna", "x;"); err == nil {
-		if runParse(lexed.File, lexed.Tokens) == nil {
-			t.Logf("pending: %d stubs remain, so nothing below asserts yet", len(scaffoldStubs))
-		}
-	}
 
 	sources := shapeSources(t)
 	for _, src := range sources {

@@ -15,5 +15,5 @@ import "luna/oracle/token"
 // §0.9's count matches lexer §10's (§10). A keyword added to the lexer and forgotten in §0.9 fails
 // there, so duplicating the list here would only add a second thing to forget.
 func isPathSegment(k token.Kind) bool {
-	panic("parser: isPathSegment is unimplemented")
+	return k == token.Ident || k == token.Wildcard || k.Category() == token.Keyword
 }

@@ -1200,4 +1200,6 @@ starts**, and so that the API is judged by a real caller before the parser exist
   expectation. Either the bridge stays as the regenerator, and the package keeps the import it
   planned to drop, or `-update` starts meaning "rewrite from the parser", which is exactly the
   provenance §3 rules out. The third answer — `-update` goes and the trees are only ever
-  hand-edited — is the one nobody has argued for yet.
+  hand-edited — is the one nobody has argued for yet. **The question is live now**: §10 step 5 has
+  landed, every golden passes against `Parse`, and the bridge's only remaining job is `-update`
+  and the derivation-side gate in `TestGoldens`. Still deliberately unresolved.

@@ -21,8 +21,6 @@ import (
 // against the block that raised it rather than end the run on the first, since which blocks break
 // is the whole diagnosis when a corpus this size goes red. FuzzParse takes the opposite policy
 // deliberately, a stack being the report there.
-//
-// Nil with no message is pending, and pending is not a skip; runParse has that argument.
 func parseBlock(lexed *LexedGolden) (run *parseRun, bug string) {
 	defer func() {
 		v := recover()
@@ -48,7 +46,7 @@ func TestSpecCorpusThroughParse(t *testing.T) {
 			len(blocks), specCorpusFloor)
 	}
 
-	parsed, pending, broke, nodes := 0, 0, 0, 0
+	parsed, broke, nodes := 0, 0, 0
 	for _, b := range blocks {
 		lexed, err := LexGolden("spec.luna", b.Source)
 		if err != nil {
@@ -58,10 +56,6 @@ func TestSpecCorpusThroughParse(t *testing.T) {
 		if bug != "" {
 			broke++
 			t.Errorf("%s:%d violated an invariant: %s", b.Path, b.Line, bug)
-			continue
-		}
-		if run == nil {
-			pending++
 			continue
 		}
 		parsed++
@@ -80,9 +74,9 @@ func TestSpecCorpusThroughParse(t *testing.T) {
 		})
 	}
 
-	t.Logf("%d parsed, %d pending, %d broke, %d nodes built", parsed, pending, broke, nodes)
-	if parsed+pending+broke < specCorpusFloor {
+	t.Logf("%d parsed, %d broke, %d nodes built", parsed, broke, nodes)
+	if parsed+broke < specCorpusFloor {
 		t.Errorf("only %d blocks reached the parser: the machinery is being checked against "+
-			"almost nothing", parsed+pending+broke)
+			"almost nothing", parsed+broke)
 	}
 }

@@ -1,6 +1,9 @@
 package parser
 
-import "luna/oracle/token"
+import (
+	"luna/oracle/diagnostic"
+	"luna/oracle/token"
+)
 
 // The cursor over the trivia-filtered stream (§4.5). It is a full-stream index that never rests
 // on trivia, so splice's "no trivia index" precondition holds by construction rather than by
@@ -16,31 +19,59 @@ import "luna/oracle/token"
 // atEnd is what stops an `Item*` loop on truncated input. Keyed only on a closing terminal it
 // would spin, which is §6.4 in its simplest form.
 func (p *parser) atEnd() bool {
-	panic("parser: atEnd is unimplemented")
+	return p.pos >= len(p.tokens)
 }
 
 // at panics on token.Unset. Nothing in §0 names it, so asking is a bug and not a query, and the
 // natural implementation would answer *true* at the end of input.
 func (p *parser) at(k token.Kind) bool {
-	panic("parser: at is unimplemented")
+	if k == token.Unset {
+		panic(diagnostic.Bugf("parser: at(UNSET): no production names Unset, so asking is a bug"))
+	}
+	return !p.atEnd() && p.tokens[p.pos].Kind == k
+}
+
+// nthIndex is the full-stream index of the n'th non-trivia token from the cursor, or
+// len(tokens). The scan starts at pos, which is never trivia, so nth(0) is one comparison.
+func (p *parser) nthIndex(n int) int {
+	if n < 0 {
+		panic(diagnostic.Bugf("parser: nth(%d): the parser never looks backwards", n))
+	}
+	for i := p.pos; i < len(p.tokens); i++ {
+		if p.tokens[i].IsTrivia() {
+			continue
+		}
+		if n == 0 {
+			return i
+		}
+		n--
+	}
+	return len(p.tokens)
 }
 
 // nth returns token.Unset past the end. No production names Unset, so every production fails
 // there in the ordinary way and no EOF kind has to exist; "unexpected end of input" is a §11.2
 // diagnostic rather than a terminal. A negative offset panics: looking backwards is a bug.
 func (p *parser) nth(n int) token.Kind {
-	panic("parser: nth is unimplemented")
+	if i := p.nthIndex(n); i < len(p.tokens) {
+		return p.tokens[i].Kind
+	}
+	return token.Unset
 }
 
 // lexeme serves grammar.md's spelling-matched terminals, and is the whole reason Parse is handed
 // a *source.File it never lexes with (§4.4). It takes an offset because `COLON IDENT("type")
 // ASSIGN` decides one token early (§4.7).
 func (p *parser) lexeme(n int) string {
-	panic("parser: lexeme is unimplemented")
+	i := p.nthIndex(n)
+	if i == len(p.tokens) {
+		return ""
+	}
+	return p.f.Slice(p.tokens[i].Offset, p.tokens[i].Len)
 }
 
 func (p *parser) atWord(text string) bool {
-	panic("parser: atWord is unimplemented")
+	return p.at(token.Ident) && p.lexeme(0) == text
 }
 
 // bump panics at the end of input. There is no token to consume there, so §7.2 layer 2's "consume
@@ -48,15 +79,28 @@ func (p *parser) atWord(text string) bool {
 // atEnd in its condition. A bump that no-oped instead would turn a recovery bug into a **spin**,
 // and a hang is a worse failure for a language server than a crash (§7.8).
 func (p *parser) bump() {
-	panic("parser: bump is unimplemented")
+	if p.atEnd() {
+		panic(diagnostic.Bugf("parser: bump at the end of input: there is no token to consume, and the only move there is to unwind"))
+	}
+	p.events = append(p.events, event{kind: evToken, tok: p.pos})
+	for p.pos++; p.pos < len(p.tokens) && p.tokens[p.pos].IsTrivia(); p.pos++ {
+	}
 }
 
 func (p *parser) eat(k token.Kind) bool {
-	panic("parser: eat is unimplemented")
+	if !p.at(k) {
+		return false
+	}
+	p.bump()
+	return true
 }
 
 func (p *parser) eatWord(text string) bool {
-	panic("parser: eatWord is unimplemented")
+	if !p.atWord(text) {
+		return false
+	}
+	p.bump()
+	return true
 }
 
 // expect is §7.2 layer 1, the only recovery needing no judgement: on a mismatch it synthesises a
@@ -68,13 +112,49 @@ func (p *parser) eatWord(text string) bool {
 // returns nothing so that call sites cannot invent their own repair; layers 2 to 4 live in one
 // place.
 func (p *parser) expect(k token.Kind) {
-	panic("parser: expect is unimplemented")
+	if p.eat(k) {
+		return
+	}
+	p.missing(Kind(k), k.String())
 }
 
 // expectWord covers the one required spelling-matched terminal, `IDENT("from")`. The synthesised
 // leaf spans no bytes, so the spelling is not recoverable from the tree and does not need to be.
 func (p *parser) expectWord(text string) {
-	panic("parser: expectWord is unimplemented")
+	if p.eatWord(text) {
+		return
+	}
+	p.missing(Kind(token.Ident), "'"+text+"'")
+}
+
+// missing is layer 1's tail: the zero-width leaf, and the report. §7.6's one settled rule lives
+// here: never two diagnostics at one token position, encoded as 1+the index last reported so
+// the zero value means none.
+func (p *parser) missing(k Kind, what string) {
+	p.events = append(p.events, event{kind: evMissing, node: k})
+	if p.reported == p.pos+1 {
+		return
+	}
+	p.reported = p.pos + 1
+	p.diags = append(p.diags, *diagnostic.New(diagnostic.MissingToken, p.here(), "expected %s", what))
+}
+
+// missingConstruct is §6.1's other absence: a nonterminal was predicted and nothing can begin
+// it, so a zero-width Error marks the insertion point. Its diagnostic is §11.2's "expected a
+// construct", whose number is allocated when recovery lands (R250), so nothing is raised yet.
+func (p *parser) missingConstruct() {
+	p.events = append(p.events, event{kind: evMissing, node: Error})
+}
+
+// here is the span a missing token reports: zero width at the start of the token found instead,
+// or at the end of the file. §6.4 leaves the caret convention to the diagnostic layer; this is
+// that layer's floor, revisited when the error_producing goldens pin it.
+func (p *parser) here() diagnostic.Span {
+	offset := len(p.f.Text())
+	if !p.atEnd() {
+		offset = p.tokens[p.pos].Offset
+	}
+	return diagnostic.Span{Filename: p.f.Name(), Offset: offset, Length: 0}
 }
 
 // errorToken is the floor at a recursion site, where §7.2 layer 2 declines to guess. Layers 2 to
@@ -84,5 +164,7 @@ func (p *parser) expectWord(text string) {
 // A token nobody can place goes into an Error node and never past one: splice panics on a token
 // that reached no event.
 func (p *parser) errorToken() {
-	panic("parser: errorToken is unimplemented")
+	m := p.open(Error)
+	p.bump()
+	p.complete(m)
 }
