@@ -231,9 +231,11 @@ The consequence to be clear about: when the recursive-descent parser lands, thes
 **target**, not a transcript of it. A disagreement is the parser failing to implement §0, or §0
 failing to say what was meant — never the golden needing a refresh to match new behaviour.
 
-`error_producing/` is empty and stays that way until the parser exists: a rejected input has no
-derivation to render, and its partial tree and `P` codes are the parser's to produce (§0's table).
-The grammar half of those cases — that they are rejected — is checked the moment they are written.
+`error_producing/` holds the parser's error cases: a rejected input has no derivation to render,
+so its partial tree is written by hand against the parser's damage rules
+(`../parser-implementation.md` §6) and `-update` never touches it. The grammar half of each case —
+that it is rejected — is checked by the same harness, and the population grows code by code:
+each `P` allocation lands with the cases that pin it (R250).
 
 The seeded corners:
 

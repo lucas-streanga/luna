@@ -127,23 +127,30 @@ func (p *parser) expectWord(text string) {
 	p.missing(Kind(token.Ident), "'"+text+"'")
 }
 
-// missing is layer 1's tail: the zero-width leaf, and the report. §7.6's one settled rule lives
-// here: never two diagnostics at one token position, encoded as 1+the index last reported so
-// the zero value means none.
+// missing is layer 1's tail: the zero-width leaf of the expected kind, and P0001.
 func (p *parser) missing(k Kind, what string) {
 	p.events = append(p.events, event{kind: evMissing, node: k})
+	p.report(diagnostic.MissingToken, "expected %s", what)
+}
+
+// missingConstruct is §6.1's other absence: a nonterminal was predicted and nothing can begin
+// it, so a zero-width Error marks the insertion point and P0002 names the construct. Like
+// expect it consumes nothing, and like expect that is safe only because no loop bottoms out in
+// it alone (§6.4).
+func (p *parser) missingConstruct(what string) {
+	p.events = append(p.events, event{kind: evMissing, node: Error})
+	p.report(diagnostic.ExpectedConstruct, "expected %s", what)
+}
+
+// report raises subject to §7.6's settled rule: never two diagnostics at one token position,
+// two findings at one token being one finding twice. The key is 1+the position so the zero
+// value means none. It dampers reports alone, never events, so the tree keeps every marker.
+func (p *parser) report(code diagnostic.Code, format string, args ...any) {
 	if p.reported == p.pos+1 {
 		return
 	}
 	p.reported = p.pos + 1
-	p.diags = append(p.diags, *diagnostic.New(diagnostic.MissingToken, p.here(), "expected %s", what))
-}
-
-// missingConstruct is §6.1's other absence: a nonterminal was predicted and nothing can begin
-// it, so a zero-width Error marks the insertion point. Its diagnostic is §11.2's "expected a
-// construct", whose number is allocated when recovery lands (R250), so nothing is raised yet.
-func (p *parser) missingConstruct() {
-	p.events = append(p.events, event{kind: evMissing, node: Error})
+	p.diags = append(p.diags, *diagnostic.New(code, p.here(), format, args...))
 }
 
 // here is the span a missing token reports: zero width at the start of the token found instead,

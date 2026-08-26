@@ -59,6 +59,7 @@ func TestGoldens(t *testing.T) {
 					t.Errorf("case is filed under %s but the grammar derives it",
 						parser.GoldenErrorDir)
 				}
+				assertParserDiagnoses(t, c, lexed)
 				return
 			}
 
@@ -147,6 +148,12 @@ func TestGoldenFilesRoundTrip(t *testing.T) {
 // in the reconstruction.
 func assertParserAgrees(t *testing.T, c *parser.Golden, lexed *parser.LexedGolden) {
 	t.Helper()
+	// golden.md §1: the harness checks the directory against the file. The other direction is
+	// assertParserDiagnoses's fatal on a missing section.
+	if c.HasDiags {
+		t.Errorf("a diagnostics section outside %s: a misfiled golden stops meaning what its "+
+			"directory says", parser.GoldenErrorDir)
+	}
 	tree, diags := parser.Parse(lexed.File, lexed.Tokens)
 	if len(diags) != 0 {
 		t.Errorf("%d diagnostics on a case the grammar derives; a clean golden raises none:\n%v",
@@ -162,5 +169,43 @@ func assertParserAgrees(t *testing.T, c *parser.Golden, lexed *parser.LexedGolde
 	if got := tree.Root().Text(); got != c.Source {
 		t.Errorf("the tree reconstructs %q, want %q — losslessness is the leaves concatenated",
 			got, c.Source)
+	}
+}
+
+// assertParserDiagnoses is golden.md §0's error row: the diagnostics match, the partial tree
+// matches, and the CST still reconstructs the source — losslessness is exactly as true of a
+// damaged tree. A rejected input has no derivation to render, so the tree section is written by
+// hand against §6's rules and `-update` never touches these cases.
+func assertParserDiagnoses(t *testing.T, c *parser.Golden, lexed *parser.LexedGolden) {
+	t.Helper()
+	tree, diags := parser.Parse(lexed.File, lexed.Tokens)
+
+	var b strings.Builder
+	for i := range diags {
+		fmt.Fprintf(&b, "!%s %d..%d\n", diags[i].Code, diags[i].Primary.Offset, diags[i].Primary.End())
+	}
+	if len(diags) == 0 {
+		t.Error("no diagnostics on a case the grammar rejects; the reject-set invariant runs both ways")
+	}
+	if !c.HasDiags {
+		t.Fatalf("no diagnostics section; the parser raises:\n%s", b.String())
+	}
+	if got := b.String(); got != c.Diagnostics {
+		t.Errorf("diagnostics disagree:\n--- want (the file)\n%s--- got (the parser)\n%s",
+			c.Diagnostics, got)
+	}
+
+	if tree == nil {
+		t.Fatal("no tree; only the empty file has none, and a golden's source is never empty")
+	}
+	if !c.HasTree {
+		t.Fatal("no tree section; the partial tree is the expectation, written by hand against §6")
+	}
+	if got := parser.RenderGolden(tree); got != c.Tree {
+		t.Errorf("the parser disagrees with the golden:\n--- want (the file)\n%s\n--- got (the parser)\n%s",
+			c.Tree, got)
+	}
+	if got := tree.Root().Text(); got != c.Source {
+		t.Errorf("the tree reconstructs %q, want %q", got, c.Source)
 	}
 }

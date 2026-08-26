@@ -25,7 +25,7 @@ func (p *parser) declLit() {
 	case token.KwAttribute:
 		p.attributeLit()
 	default:
-		p.missingConstruct()
+		p.missingConstruct("a declaration literal")
 	}
 }
 

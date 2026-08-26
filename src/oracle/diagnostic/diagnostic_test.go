@@ -452,4 +452,5 @@ const wantParseRows = 10
 // lexicalCodes is.
 var parseCodes = []diagnostic.Code{
 	diagnostic.MissingToken,
+	diagnostic.ExpectedConstruct,
 }

@@ -658,11 +658,12 @@ Every syntax error, with the code that names it. Codes are `P` + four digits, al
 append-only and never reused (compiler §3.1). Each has a fixed **title**; the description is
 per-instance and volatile. Tests pin the code and the primary span, never the prose.
 
-**One code is allocated, and nine rows wait with an em dash.** R250 and R251 established the rule
-this follows: a code allocated before there is an implementation to raise it and a test to pin it
-is a code nothing checks — and worse, a published code is a promise the compiler can produce it.
-`P0001` is `expect`'s, §7.2 layer 1 being the only recovery that needs no judgement and therefore
-the only one a parser without recovery can raise. The other nine take their numbers as the checks
+**Two codes are allocated, and eight rows wait with an em dash.** R250 and R251 established the
+rule this follows: a code allocated before there is an implementation to raise it and a test to
+pin it is a code nothing checks — and worse, a published code is a promise the compiler can
+produce it. `P0001` is `expect`'s and `P0002` is the recursion sites' — the two absences that
+need no recovery judgement, a required terminal and a construct nothing can begin, and therefore
+the two a parser without recovery can raise. The other eight take their numbers as the checks
 that raise them land.
 
 R272 is why the rule earns its keep rather than merely sounding careful: it retired one of §11.2's
@@ -749,7 +750,7 @@ and a spec sentence says why. A rule with a reason earns a page; the engine's fi
 | — | Unexpected end of input | input ended with a production incomplete | any |
 | — | Unclosed delimiter | a committed `(`, `[` or `{` never met its closer; the opener is a **secondary span** | small |
 | `P0001` | Missing token | a required terminal is absent; the description names it (the 275 expect-sites) | small |
-| — | Expected a construct | a nonterminal was predicted and nothing could begin it; the description names which — expression, type, pattern, statement, declaration (the 418 recursion sites) | large |
+| `P0002` | Expected a construct | a nonterminal was predicted and nothing could begin it; the description names which — expression, type, pattern, statement, declaration (the 418 recursion sites) | large |
 
 **The named rules.** Each is unrepresentable in §0 on purpose, so the generic message would be
 technically right and useless — `set get` reports "expected `:`", which does not name the actual

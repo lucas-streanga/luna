@@ -51,7 +51,7 @@ func (p *parser) primaryPattern() {
 		p.variantPattern()
 	default:
 		if !p.atPatternLiteralStart() {
-			p.missingConstruct()
+			p.missingConstruct("a pattern")
 			return
 		}
 		m := p.mark()

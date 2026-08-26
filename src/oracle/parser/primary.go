@@ -41,7 +41,7 @@ func (p *parser) primary() {
 			p.literal()
 			return
 		}
-		p.missingConstruct()
+		p.missingConstruct("an expression")
 	}
 }
 

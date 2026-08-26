@@ -100,6 +100,6 @@ func (p *parser) primaryType() {
 		token.KwNull, token.KwUndefined, token.KwFn:
 		p.bump()
 	default:
-		p.missingConstruct()
+		p.missingConstruct("a type")
 	}
 }

@@ -203,6 +203,44 @@ func TestCursorErrorTokenWrapsExactlyOneTokenAndAdvances(t *testing.T) {
 	}
 }
 
+// missingConstruct is §6.1's construct-shaped absence: a zero-width Error at the insertion
+// point, P0002 naming the construct, and nothing consumed.
+func TestCursorMissingConstructMarksAndReports(t *testing.T) {
+	p := parserFor(t, ";")
+	p.missingConstruct("an expression")
+	if got, want := events(p.events), "missing(Error)"; got != want {
+		t.Errorf("events are %q, want %q — no single terminal was wanted, so the marker is "+
+			"Error rather than a token kind", got, want)
+	}
+	if want := indexOf(p.tokens, 0); p.pos != want {
+		t.Errorf("missingConstruct consumed a token: pos is %d, want %d", p.pos, want)
+	}
+	if len(p.diags) != 1 {
+		t.Fatalf("raised %d diagnostics, want 1", len(p.diags))
+	}
+	if got := p.diags[0].Code; got != diagnostic.ExpectedConstruct {
+		t.Errorf("raised %s, want %s", got, diagnostic.ExpectedConstruct)
+	}
+}
+
+// §7.6's settled rule: two findings at one token are one finding twice, so the second report is
+// suppressed whichever code it carries. Events are not dampered, so the tree keeps both markers.
+func TestCursorReportsOncePerPosition(t *testing.T) {
+	p := parserFor(t, "}")
+	p.missingConstruct("an expression")
+	p.expect(token.Semicolon)
+	if len(p.diags) != 1 {
+		t.Fatalf("raised %d diagnostics at one position, want 1", len(p.diags))
+	}
+	if got := p.diags[0].Code; got != diagnostic.ExpectedConstruct {
+		t.Errorf("the surviving report is %s, want the first raised, %s",
+			got, diagnostic.ExpectedConstruct)
+	}
+	if got, want := events(p.events), "missing(Error) missing(SEMICOLON)"; got != want {
+		t.Errorf("events are %q, want %q", got, want)
+	}
+}
+
 // §7.8's three input-independent panics. Each names a question no production asks, so reaching one
 // is a bug in the caller and never something a user's file can cause.
 

@@ -30,7 +30,7 @@ func TestGoldenCorpusInvariants(t *testing.T) {
 
 	for _, c := range cases {
 		if c.ExpectsDiagnostics() {
-			continue // no derivation, so nothing to build from until the parser exists
+			continue // no derivation to build from; the parser half is TestGoldens'
 		}
 		t.Run(c.Name(), func(t *testing.T) {
 			run, err := runGolden(g, c)

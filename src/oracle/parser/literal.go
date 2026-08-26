@@ -25,7 +25,7 @@ func (p *parser) literal() {
 			token.KwTrue, token.KwFalse, token.KwNull, token.KwUndefined, token.KwNan, token.KwInf:
 			p.bump()
 		default:
-			p.missingConstruct()
+			p.missingConstruct("a literal")
 		}
 	}
 }

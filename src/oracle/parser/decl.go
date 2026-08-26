@@ -1,6 +1,9 @@
 package parser
 
-import "luna/oracle/token"
+import (
+	"luna/oracle/diagnostic"
+	"luna/oracle/token"
+)
 
 // grammar.md **§0.1: File and declarations**.
 //
@@ -168,6 +171,14 @@ func (p *parser) bindingDecl() {
 		return
 	}
 	if p.eat(token.Colon) {
+		// R270's guard, !IDENT("type") on the value form: with the alias triple already failed,
+		// no production derives a bare `type` head here, and the annotation wants parentheses
+		// (R269). Report, then take the natural reading anyway — the tree is the one the
+		// parenthesized spelling yields, so nothing downstream cascades.
+		if p.atWord("type") {
+			p.report(diagnostic.ExpectedConstruct,
+				"expected a type: an annotation beginning with `type` must be parenthesized")
+		}
 		p.typ()
 	}
 	p.expect(token.Assign)
@@ -200,7 +211,7 @@ func (p *parser) initializer() {
 	case p.atExprStart():
 		p.expr()
 	default:
-		p.missingConstruct()
+		p.missingConstruct("an initializer")
 	}
 	p.complete(m)
 }
