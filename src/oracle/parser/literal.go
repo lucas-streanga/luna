@@ -125,17 +125,25 @@ func (p *parser) commandLit() {
 }
 
 func (p *parser) atLiteralStart() bool {
-	switch p.nth(0) {
+	return isLiteralStart(p.nth(0))
+}
+
+func isLiteralStart(k token.Kind) bool {
+	switch k {
 	case token.IntDec, token.IntHex, token.IntBin, token.IntOct, token.Double, token.Bytes,
 		token.Regex, token.RegexOpen, token.Command, token.CmdOpen,
 		token.KwTrue, token.KwFalse, token.KwNull, token.KwUndefined, token.KwNan, token.KwInf:
 		return true
 	}
-	return p.atStringStart()
+	return isStringStart(k)
 }
 
 func (p *parser) atStringStart() bool {
-	switch p.nth(0) {
+	return isStringStart(p.nth(0))
+}
+
+func isStringStart(k token.Kind) bool {
+	switch k {
 	case token.StringSq, token.StringDq, token.DqOpen, token.TripleDqOpen, token.TripleSqOpen:
 		return true
 	}

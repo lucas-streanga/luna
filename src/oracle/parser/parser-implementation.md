@@ -396,7 +396,7 @@ before a profile asks. `complete` takes its marker although a close names no nod
 parser's stack of open markers can assert the node being closed is the one on top — a misnesting
 then panics at the call site that made it rather than in the builder.
 
-### 4.7 Lookahead: one junction ruled, three the grammar does not decide
+### 4.7 Lookahead: one junction ruled, four the grammar does not decide
 
 **Ruled: the prelude junction is a predicate, not a left-factoring.** grammar.md's Flagged list
 names `KW_EXPORT? KW_CONST IDENT ASSIGN` needing to see whether `KW_IMPORT` follows, and says it
@@ -599,6 +599,43 @@ annotation), an expression that computes one (`const t: type = comptype x;` — 
 these need none), and an annotation whose type expression begins with `type`
 (`let x: (type | null) = 5;` — parenthesized, the same medicine §4.7.2 takes). The corpus needed no
 edit for any of them: all nine `: type =` sites in the specs were already type expressions.
+
+#### 4.7.4 The ternary junction: `?` after an `is`/`as` type, and the first that needs context
+
+The three above were settled by rulings or by predicates over a bounded window. The golden-gap
+analysis found a fourth (R273), and it is different in kind: **no token window decides it**,
+because the grammar disambiguates by derivation context.
+
+After an `is`/`as` type, a `QUESTION` may extend the `PostfixType` or open the enclosing
+`Conditional`. The greedy reading was the original code and it was wrong: `_ = x is int ? a : b;`
+derives exactly once, as a ternary — `x is int?` followed by `a : b` completes no production —
+and the parser rejected it. A reject-set violation invisible to every instrument: eight tokens
+sits past the generation ceiling, and the corpus never writes `is T ?`.
+
+Two facts, both probed through the recognizer over the sentence family, shape the fix:
+
+- **One token almost settles it.** What may follow a type in comparison position and what may
+  begin a ternary arm are disjoint sets except for `AMP`: an operand after the `?` means the
+  ternary, anything else the type. The overlap splits by shape — `x is int ? &y : z` is an arm
+  taking a reference, `x is int? & y` an intersection — and a scan of the would-be arm (the
+  `assignTargetAhead` shape: head, postfix chain, brackets matched, `use` clause skipped) asks
+  whether the ternary's `COLON` follows. `ampArmAhead`, consuming nothing.
+- **The window cannot be made enough.** `c ? x is int? & w : y` contains the arm-shaped window
+  and reads as the intersection, because the colon it finds is owed to the *enclosing*
+  conditional. The CFG decides by whether a `Conditional` may still claim the `?`, which is a
+  property of the derivation and of no token span.
+
+So the parser carries the context as one bit, `condLive`: true exactly while a `Conditional`'s
+condition is being parsed, cleared in its arms (non-chainability meaning nothing inside them can
+claim a `?`), false at every non-expression type root, and re-established by any nested
+expression's own conditional — which is what makes `(c ? x is int? & w : y) ? p : q` come out
+right at both depths. Where the bit is false the greedy reading is exact and kept; `BANG` never
+competes at all, nothing above a comparison consuming one.
+
+**Rejected: deciding from tokens alone** — shown impossible by the middle-arm pair, not merely
+awkward. **Rejected: speculative parse with rollback** — §7.3, the same price §4.7.3 declined.
+The accepted cost is a field on the parser rather than a parameter, keeping §4.8's uniform
+signatures: the first junction whose answer is state, and the field's comment says why.
 
 ### 4.8 The nonterminal functions: one file per §0 group, one signature
 
@@ -1226,8 +1263,8 @@ starts**, and so that the API is judged by a real caller before the parser exist
 - **The mismatched-bracket heuristic** (§7.2 layer 3). The scaffold is well defined when brackets
   nest; what it should do with `([)]` is not, and the answer wants real cases.
 - **Whether the assignment scan and §7.2 layer 3's bracket scaffold are one thing** — see below;
-  §4.7.1's junction is the only one of the three that stays a parser problem, R271 having recorded
-  it in grammar.md rather than changing §0.
+  §4.7.1's and §4.7.4's junctions are the ones that stay parser problems, R271 and R273 having
+  recorded them in grammar.md rather than changing §0.
 - **Whether the assignment junction's scan and §7.2 layer 3's bracket scaffold are one thing.**
   Both are a linear pass matching `()[]{}` over the token stream, and the second does not exist
   yet. Deciding now would be designing recovery from the expression grammar's side.

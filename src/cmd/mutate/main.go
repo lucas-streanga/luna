@@ -903,6 +903,26 @@ var mutants = []mutant{
 		new:    `	"PrefixExpr": true, "ApplyExpr": true, "PostfixExpr": true,`,
 		expect: "TestSpecCorpusDifferential",
 	},
+
+	// --- the ternary junction: §4.7.4's context bit and window (R273) ---
+	{
+		// A nested conditional's arm then claims a question the type owns, which only the
+		// parenthesized golden statement reaches: at the top level the restore has already
+		// cleared the bit, so the arms' own clearing matters exactly one nesting deep.
+		name:   "the arms keep the conditional's claim",
+		file:   "oracle/parser/expr.go",
+		old:    "\tp.bump()\n\tp.condLive = false\n\tp.coalesce()",
+		new:    "\tp.bump()\n\tp.coalesce()",
+		expect: "TestGoldens",
+	},
+	{
+		// The original defect, reinstated: the type keeps a question the ternary owns.
+		name:   "the type takes a question an operand follows",
+		file:   "oracle/parser/type.go",
+		old:    `	return !isOperandStart(k)`,
+		new:    `	return true`,
+		expect: "TestGoldens",
+	},
 }
 
 func main() {

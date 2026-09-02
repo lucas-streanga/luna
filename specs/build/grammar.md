@@ -780,9 +780,10 @@ list of things that are *not* on this page.
 
 ## Flagged: hazards and the corners
 
-**Two junctions need more than one token, and they need different amounts** (R271). The LL(1)
-claims elsewhere in this file are otherwise unqualified, and the earlier version of this note
-claimed there was one such place, which writing the parser disproved.
+**Three junctions need more than one token, and they need different amounts** (R271, R273). The
+LL(1) claims elsewhere in this file are otherwise unqualified. The history of this sentence is
+its own warning: it first claimed one such place, writing the parser made it two, and probing
+the corners past the generation ceiling made it three.
 
 **The prelude junction needs two tokens.** At `KW_EXPORT? KW_CONST IDENT ASSIGN`, the parser must
 see whether `KW_IMPORT` follows to know whether it is in `PreludeItem` or `BindingDecl`. R250
@@ -803,6 +804,17 @@ consuming nothing — and it is decidable *exactly*, since `AssignOp` appears in
 production. This is the ordinary gap between LL and LR rather than a defect in §0: an LR parser
 needs none of it, and nothing here is ambiguous. It is recorded because the claim above used to
 say it did not exist.
+
+**The ternary junction needs context as well as tokens** (R273). After `is`/`as`, a `QUESTION`
+may extend the `PostfixType` or open the enclosing `Conditional`, and one window holds both
+readings: `x is int ? &y : z` is a ternary whose arm takes a reference, `x is int? & y` an
+intersection, and `c ? x is int? & w : y` the same intersection *because* the conditional's
+colon is still owed — the grammar decides by whether a `Conditional` may still fire, which no
+token window sees. Unambiguous throughout, the sentence family deriving exactly once or not at
+all, and decided in the parser by one bit of condition-position context plus a bounded scan for
+the `AMP` overlap (`oracle/parser/parser-implementation.md` §4.7.4). Everywhere a conditional
+cannot claim the token — every annotation, parameter, payload and pattern type — the next token
+alone settles it, which is why only the expression-embedded types ever noticed.
 
 **The collisions this section used to adjudicate are settled in §0 rather than here.** `: type`
 before an `=` puts the right-hand side in type position, which R270's guard states in the

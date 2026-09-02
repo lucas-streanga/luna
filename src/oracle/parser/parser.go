@@ -61,6 +61,11 @@ type parser struct {
 	// §7.6's settled rule, never two reports at one token position: 1+the index last
 	// reported, so the zero value means none.
 	reported int
+	// The ternary junction's context (§4.7.4): whether an enclosing Conditional may still claim
+	// a QUESTION, true only under a condition position. The grammar decides `x is int ? a : b`
+	// against `c ? x is int? & w : y` by exactly this, which no token window sees, so it is the
+	// one junction whose answer is state rather than a scan.
+	condLive bool
 }
 
 // newParser does one thing beyond assignment: it puts the cursor on the first non-trivia token.

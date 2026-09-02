@@ -177,17 +177,27 @@ func (p *parser) wordPrefix() {
 
 // conditional is non-chainable by production shape, `a ? b : c ? d : e` not deriving (R254), so
 // there is no loop and no associativity to choose.
+//
+// It also owns the ternary junction's context (§4.7.4): condLive is true exactly while the
+// condition is being parsed, so a QUESTION ending an `is`/`as` type there may be this node's.
+// The arms clear it, non-chainability meaning nothing inside them can claim one, and a nested
+// expression's own conditional re-establishes it.
 func (p *parser) conditional() {
 	m := p.mark()
+	outer := p.condLive
+	p.condLive = true
 	p.coalesce()
+	p.condLive = outer
 	if !p.at(token.Question) {
 		return
 	}
 	w := p.precede(m, Conditional)
 	p.bump()
+	p.condLive = false
 	p.coalesce()
 	p.expect(token.Colon)
 	p.coalesce()
+	p.condLive = outer
 	p.complete(w)
 }
 
@@ -457,12 +467,18 @@ func (p *parser) atExprStart() bool {
 // operand can begin with once the word prefixes are past. It is what decides RangeExpr's
 // optional tail, so `a..;` ends at the range.
 func (p *parser) atOperandStart() bool {
-	switch p.nth(0) {
+	return isOperandStart(p.nth(0))
+}
+
+// isOperandStart is the kind-level form, for the sites that ask about a token other than the
+// cursor's: the ternary junction reads it one token past a type's QUESTION (§4.7.4).
+func isOperandStart(k token.Kind) bool {
+	switch k {
 	case token.Bang, token.Minus, token.At, token.AtAt, token.Amp,
 		token.Ident, token.Wildcard, token.KwSelf, token.KwError,
 		token.LBracket, token.Dot, token.LParen,
 		token.KwGen, token.KwMatch, token.KwMatchBang, token.KwTry:
 		return true
 	}
-	return p.atLiteralStart()
+	return isLiteralStart(k)
 }

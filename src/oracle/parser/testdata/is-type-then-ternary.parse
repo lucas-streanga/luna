@@ -1,0 +1,248 @@
+// The ternary junction (R273): after an `is`/`as` type, a `?` belongs to the type or to an
+// enclosing conditional. The token after the `?` decides, except that only a conditional
+// still owed its colon can claim one; grammar.md's Flagged section and
+// parser-implementation.md §4.7.4 carry the rule.
+_ = x is int ? a : b;
+_ = x as int ? a : b;
+// The spaced pair: the first `?` is the type's, another `?` following; the second, the ternary's.
+_ = x is int? ? a : b;
+// `&` after the `?` is the one overlap. No colon ahead: an intersection type.
+_ = x is int? & y;
+// A colon ahead: a ternary whose arm takes a reference.
+_ = x is int ? &y : z;
+// Inside an arm no conditional can claim the `?`, so the same window is the intersection, its
+// colon owed to the enclosing conditional.
+_ = c ? x is int? & w : y;
+// A slice, not a maimed ternary: `:` cannot begin an arm, so the `?` stays with the type and
+// the colon is the subscript's.
+_ = t[x is int? : b];
+// The junction at a function type's tail.
+_ = x is fn (): int ? a : b;
+// The claim is per conditional: cleared inside the arm, live again outside the parens.
+_ = (c ? x is int? & w : y) ? p : q;
+// Argument contexts: a colon-less intersection beside a ternary.
+_ = f(x is int? & w, x is int ? a : b);
+---
+File 0..1268
+  Statement 306..327
+    SimpleStmt 306..326
+      Assignment 306..326
+        AssignTarget 306..307
+          WILDCARD 306..307 "_"
+        ASSIGN 308..309 "="
+        Conditional 310..326
+          Comparison 310..318
+            IDENT 310..311 "x"
+            KW_IS 312..314 "is"
+            Type 315..318
+              IDENT 315..318 "int"
+          QUESTION 319..320 "?"
+          IDENT 321..322 "a"
+          COLON 323..324 ":"
+          IDENT 325..326 "b"
+    SEMICOLON 326..327 ";"
+  Statement 328..349
+    SimpleStmt 328..348
+      Assignment 328..348
+        AssignTarget 328..329
+          WILDCARD 328..329 "_"
+        ASSIGN 330..331 "="
+        Conditional 332..348
+          Comparison 332..340
+            IDENT 332..333 "x"
+            KW_AS 334..336 "as"
+            Type 337..340
+              IDENT 337..340 "int"
+          QUESTION 341..342 "?"
+          IDENT 343..344 "a"
+          COLON 345..346 ":"
+          IDENT 347..348 "b"
+    SEMICOLON 348..349 ";"
+  Statement 449..471
+    SimpleStmt 449..470
+      Assignment 449..470
+        AssignTarget 449..450
+          WILDCARD 449..450 "_"
+        ASSIGN 451..452 "="
+        Conditional 453..470
+          Comparison 453..462
+            IDENT 453..454 "x"
+            KW_IS 455..457 "is"
+            Type 458..462
+              PostfixType 458..462
+                IDENT 458..461 "int"
+                QUESTION 461..462 "?"
+          QUESTION 463..464 "?"
+          IDENT 465..466 "a"
+          COLON 467..468 ":"
+          IDENT 469..470 "b"
+    SEMICOLON 470..471 ";"
+  Statement 551..569
+    SimpleStmt 551..568
+      Assignment 551..568
+        AssignTarget 551..552
+          WILDCARD 551..552 "_"
+        ASSIGN 553..554 "="
+        Comparison 555..568
+          IDENT 555..556 "x"
+          KW_IS 557..559 "is"
+          Type 560..568
+            IntersectType 560..568
+              PostfixType 560..564
+                IDENT 560..563 "int"
+                QUESTION 563..564 "?"
+              AMP 565..566 "&"
+              IDENT 567..568 "y"
+    SEMICOLON 568..569 ";"
+  Statement 627..649
+    SimpleStmt 627..648
+      Assignment 627..648
+        AssignTarget 627..628
+          WILDCARD 627..628 "_"
+        ASSIGN 629..630 "="
+        Conditional 631..648
+          Comparison 631..639
+            IDENT 631..632 "x"
+            KW_IS 633..635 "is"
+            Type 636..639
+              IDENT 636..639 "int"
+          QUESTION 640..641 "?"
+          PostfixExpr 642..644
+            AMP 642..643 "&"
+            IDENT 643..644 "y"
+          COLON 645..646 ":"
+          IDENT 647..648 "z"
+    SEMICOLON 648..649 ";"
+  Statement 789..815
+    SimpleStmt 789..814
+      Assignment 789..814
+        AssignTarget 789..790
+          WILDCARD 789..790 "_"
+        ASSIGN 791..792 "="
+        Conditional 793..814
+          IDENT 793..794 "c"
+          QUESTION 795..796 "?"
+          Comparison 797..810
+            IDENT 797..798 "x"
+            KW_IS 799..801 "is"
+            Type 802..810
+              IntersectType 802..810
+                PostfixType 802..806
+                  IDENT 802..805 "int"
+                  QUESTION 805..806 "?"
+                AMP 807..808 "&"
+                IDENT 809..810 "w"
+          COLON 811..812 ":"
+          IDENT 813..814 "y"
+    SEMICOLON 814..815 ";"
+  Statement 943..964
+    SimpleStmt 943..963
+      Assignment 943..963
+        AssignTarget 943..944
+          WILDCARD 943..944 "_"
+        ASSIGN 945..946 "="
+        PostfixExpr 947..963
+          IDENT 947..948 "t"
+          Postfix 948..963
+            Subscript 948..963
+              LBRACKET 948..949 "["
+              Comparison 949..958
+                IDENT 949..950 "x"
+                KW_IS 951..953 "is"
+                Type 954..958
+                  PostfixType 954..958
+                    IDENT 954..957 "int"
+                    QUESTION 957..958 "?"
+              COLON 959..960 ":"
+              IDENT 961..962 "b"
+              RBRACKET 962..963 "]"
+    SEMICOLON 963..964 ";"
+  Statement 1008..1036
+    SimpleStmt 1008..1035
+      Assignment 1008..1035
+        AssignTarget 1008..1009
+          WILDCARD 1008..1009 "_"
+        ASSIGN 1010..1011 "="
+        Conditional 1012..1035
+          Comparison 1012..1027
+            IDENT 1012..1013 "x"
+            KW_IS 1014..1016 "is"
+            Type 1017..1027
+              FnType 1017..1027
+                KW_FN 1017..1019 "fn"
+                LPAREN 1020..1021 "("
+                RPAREN 1021..1022 ")"
+                COLON 1022..1023 ":"
+                Type 1024..1027
+                  IDENT 1024..1027 "int"
+          QUESTION 1028..1029 "?"
+          IDENT 1030..1031 "a"
+          COLON 1032..1033 ":"
+          IDENT 1034..1035 "b"
+    SEMICOLON 1035..1036 ";"
+  Statement 1125..1161
+    SimpleStmt 1125..1160
+      Assignment 1125..1160
+        AssignTarget 1125..1126
+          WILDCARD 1125..1126 "_"
+        ASSIGN 1127..1128 "="
+        Conditional 1129..1160
+          Primary 1129..1152
+            LPAREN 1129..1130 "("
+            Conditional 1130..1151
+              IDENT 1130..1131 "c"
+              QUESTION 1132..1133 "?"
+              Comparison 1134..1147
+                IDENT 1134..1135 "x"
+                KW_IS 1136..1138 "is"
+                Type 1139..1147
+                  IntersectType 1139..1147
+                    PostfixType 1139..1143
+                      IDENT 1139..1142 "int"
+                      QUESTION 1142..1143 "?"
+                    AMP 1144..1145 "&"
+                    IDENT 1146..1147 "w"
+              COLON 1148..1149 ":"
+              IDENT 1150..1151 "y"
+            RPAREN 1151..1152 ")"
+          QUESTION 1153..1154 "?"
+          IDENT 1155..1156 "p"
+          COLON 1157..1158 ":"
+          IDENT 1159..1160 "q"
+    SEMICOLON 1160..1161 ";"
+  Statement 1228..1267
+    SimpleStmt 1228..1266
+      Assignment 1228..1266
+        AssignTarget 1228..1229
+          WILDCARD 1228..1229 "_"
+        ASSIGN 1230..1231 "="
+        PostfixExpr 1232..1266
+          IDENT 1232..1233 "f"
+          Postfix 1233..1266
+            LPAREN 1233..1234 "("
+            ArgList 1234..1265
+              Arg 1234..1247
+                Comparison 1234..1247
+                  IDENT 1234..1235 "x"
+                  KW_IS 1236..1238 "is"
+                  Type 1239..1247
+                    IntersectType 1239..1247
+                      PostfixType 1239..1243
+                        IDENT 1239..1242 "int"
+                        QUESTION 1242..1243 "?"
+                      AMP 1244..1245 "&"
+                      IDENT 1246..1247 "w"
+              COMMA 1247..1248 ","
+              Arg 1249..1265
+                Conditional 1249..1265
+                  Comparison 1249..1257
+                    IDENT 1249..1250 "x"
+                    KW_IS 1251..1253 "is"
+                    Type 1254..1257
+                      IDENT 1254..1257 "int"
+                  QUESTION 1258..1259 "?"
+                  IDENT 1260..1261 "a"
+                  COLON 1262..1263 ":"
+                  IDENT 1264..1265 "b"
+            RPAREN 1265..1266 ")"
+    SEMICOLON 1266..1267 ";"

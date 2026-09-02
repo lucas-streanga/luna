@@ -58,6 +58,14 @@ var nonterminalSpecs = []struct {
 		"open(WordPrefix) token(0) token(2) close"},
 	{"conditional", func(p *parser) { p.conditional() }, "a?b:c",
 		"open(Conditional) token(0) token(1) token(2) token(3) token(4) close"},
+	// The ternary junction (§4.7.4): an operand after the type's QUESTION means the conditional
+	// claims it, an AMP splits by the arm scan, and the same window inside an arm is the type's.
+	{"conditional", func(p *parser) { p.conditional() }, "x is int?a:b",
+		"open(Conditional) open(Comparison) token(0) token(2) open(Type) token(4) close close token(5) token(6) token(7) token(8) close"},
+	{"conditional", func(p *parser) { p.conditional() }, "x is int?&y",
+		"open(Comparison) token(0) token(2) open(Type) open(IntersectType) open(PostfixType) token(4) token(5) close token(6) token(7) close close close"},
+	{"conditional", func(p *parser) { p.conditional() }, "x is int?&y:z",
+		"open(Conditional) open(Comparison) token(0) token(2) open(Type) token(4) close close token(5) open(PostfixExpr) token(6) token(7) close token(8) token(9) close"},
 	{"coalesce", func(p *parser) { p.coalesce() }, "a??b",
 		"open(Coalesce) token(0) token(1) token(2) close"},
 	{"disjunction", func(p *parser) { p.disjunction() }, "a||b",
@@ -182,6 +190,16 @@ func TestPredicatesDecideWithoutConsuming(t *testing.T) {
 		{"assignTargetAhead", (*parser).assignTargetAhead, "a.b[c](d).e + 1", false},
 		{"assignTargetAhead", (*parser).assignTargetAhead, "a+b=c", false},
 		{"assignTargetAhead", (*parser).assignTargetAhead, "&x = 1", false},
+
+		// §4.7.4's overlap scan, consulted at the QUESTION: true means the AMP opens a ternary
+		// arm, false that it continues the type.
+		{"ampArmAhead", (*parser).ampArmAhead, "? &y : z", true},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &y.f(1) : z", true},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &(a) : z", true},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &y use (io) : z", true},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &y & z;", false},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &self & b;", false},
+		{"ampArmAhead", (*parser).ampArmAhead, "? &@p;", false},
 	} {
 		t.Run(c.fn+"/"+c.src, func(t *testing.T) {
 			p := parserFor(t, c.src)
