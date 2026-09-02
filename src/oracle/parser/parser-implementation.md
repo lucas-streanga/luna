@@ -652,6 +652,43 @@ every reading, and "thirteen tiers" is defensible only as a reference to a numbe
 The parser is written against **sixteen**, since that is the set that elides. Correcting the corpus
 is a sweep over five files and a `CHANGES.md` ruling, and it is not this file's to make.
 
+### 4.10 The derivation oracle: `golden_bridge.go` stays, and its deletion is retired
+
+The bridge was step-4 scaffolding (§10), written so the tree machinery could be exercised against
+the goldens before any parser existed, and scheduled for deletion once the parser emitted its own
+events. The parser landed, every golden passes against it, and the file stays anyway: two of its
+jobs have no replacement, and a third was worth adding.
+
+- **`-update` regenerates a clean tree section from grammar.md**, which is the only provenance
+  `testdata/golden.md` §3 permits — a regenerate flag is blessed exactly when the diff is read
+  against §0, and only a derivation gives §0 the pen.
+- **`TestGoldens` pins every clean golden from two independent directions**, the derivation's
+  tree and the parser's against the committed section, so a grammar change that moves a tree
+  fails naming the side that moved. This is what keeps "the trees were derived from §0" a
+  checked invariant rather than a remembered provenance: the phase-2 constraint "do not edit a
+  golden to make the parser pass" is machine-enforced only while this comparison runs.
+- **The corpus differential** (`TestSpecCorpusDifferential`): the oracle's tree against the
+  parser's, byte for byte, over every derivable spec block. The goldens pin chosen shapes with
+  committed expectations; this pins every block with none, so a future spec example is full-tree
+  coverage for free.
+
+**Rejected: `-update` regenerates from the parser.** golden.md §3's whole discipline: the tree
+sections are the parser's *target*, and committing the output of the thing under test as its own
+expectation asserts only that it still does what it did first, bugs included.
+
+**Rejected: `-update` goes and the trees are only hand-edited.** It forfeits the machine check
+above for no principle gained, and it mistakes a local rule for a general one. `error_producing/`
+is hand-written because a rejected input *has no derivation*, so its partial tree is this
+parser's own design with no external oracle behind it. Derivable inputs have one, and throwing
+it away is strictly losing information. The provenance split between the two directories is
+principled, not provisional.
+
+The apparent hazard — the bridge's elision tables are a second copy of golden.md §2's rules, the
+R232 class — is answered by the pins themselves: the oracle's reading and the parser's are
+compared against each other on every run, over the goldens and the whole corpus, so the two
+cannot drift silently. Two *independent* readings of one spec is the property the two-tool
+corpus exists to buy; the bridge is the second reader.
+
 ## 5. The `Kind` enum: what never survives into a tree is not a kind
 
 **What never survives is exactly the pure alternations** — a nonterminal whose every production is
@@ -1175,8 +1212,9 @@ starts**, and so that the API is judged by a real caller before the parser exist
 4. **Port `golden_render.go` onto the new tree.** The first real caller, and the step that makes
    this a plan rather than a hope: it exercises kinds, traversal, spans and leaf text against
    **thirty goldens that already exist**, so the API is tried by use rather than by inspection.
-   `internal/ebnf` then drops out of this package exactly as `golden_render.go`'s own header note
-   predicts, and the goldens stop testing only the grammar and start testing the tree too.
+   The goldens stop testing only the grammar and start testing the tree too. (The plan to then
+   drop `internal/ebnf` from the package was retired by §4.10: the bridge stays, as the
+   derivation oracle.)
 5. **The parser proper**, a production group at a time, goldens going green as they go.
 6. **Recovery** (§7), and with it `error_producing/` and the perturbation harness (§7.7) — the
    thing that turns recovery quality from a judgement into a number.
@@ -1193,13 +1231,3 @@ starts**, and so that the API is judged by a real caller before the parser exist
 - **Whether the assignment junction's scan and §7.2 layer 3's bracket scaffold are one thing.**
   Both are a linear pass matching `()[]{}` over the token stream, and the second does not exist
   yet. Deciding now would be designing recovery from the expression grammar's side.
-- **Whether `-update` survives the bridge** (§10 step 4). `golden_bridge.go` is meant to be deleted
-  when `Parse` lands, taking `internal/ebnf` out of this package with it — but `-update` regenerates
-  a golden's tree section *through* that bridge, and `testdata/golden.md` §5 says the trees are the
-  parser's **target** rather than a transcript of it, while §3 forbids committing tool output as the
-  expectation. Either the bridge stays as the regenerator, and the package keeps the import it
-  planned to drop, or `-update` starts meaning "rewrite from the parser", which is exactly the
-  provenance §3 rules out. The third answer — `-update` goes and the trees are only ever
-  hand-edited — is the one nobody has argued for yet. **The question is live now**: §10 step 5 has
-  landed, every golden passes against `Parse`, and the bridge's only remaining job is `-update`
-  and the derivation-side gate in `TestGoldens`. Still deliberately unresolved.

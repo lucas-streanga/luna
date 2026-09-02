@@ -146,7 +146,7 @@ type LexedGolden struct {
 	Input  []ebnf.Token  // the filtered view, kind plus lexeme, which is what a terminal matches
 
 	// Filtered position → index into Tokens, since a derivation numbers tokens in the filtered
-	// stream and an event carries the real index. Dies with the bridge; the parser needs no such
+	// stream and an event carries the real index. The oracle's alone; the parser needs no such
 	// table (§2.2).
 	index []int
 }

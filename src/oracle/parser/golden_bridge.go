@@ -7,17 +7,22 @@ import (
 	"luna/oracle/diagnostic"
 )
 
-// **This file is scaffolding and is meant to be deleted**, taking the package's only
-// `internal/ebnf` import with it when Phase 2's parser emits its own events.
+// **The derivation oracle**: grammar.md's own reading of a source, turned into the events the
+// parser is expected to emit, so a tree can be produced from §0 with no parser involved.
 //
-// What it buys until then: a golden's expectation came from grammar.md itself, so turning that
-// derivation into the events the parser *will* emit exercises build, splice, the spans and the
-// navigation API over every golden, on real files with real trivia. The first golden to fail once `parse`
-// lands is then unambiguously the parser's fault.
+// It began as step-4 scaffolding scheduled for deletion once the parser emitted its own events.
+// The parser landed and the file stays, because two of its jobs have no replacement. `-update`
+// regenerates clean tree sections from the grammar, the only provenance golden.md §3 permits;
+// TestGoldens' derivation side keeps "the trees were derived from §0" a checked invariant
+// rather than a remembered one; and the corpus differential is the third job, this reading
+// against the parser's over every derivable spec block. parser-implementation.md §4.10 records
+// the decision and the alternatives it beat.
 //
-// The elision therefore happens on the emit side, since these are the events the parser is
-// expected to produce rather than a rendering convenience. The tables below die with the file,
-// a recursive-descent parser opening a tier only when it fires.
+// The elision happens on the emit side, since these are the events the parser is expected to
+// produce rather than a rendering convenience. The tables below are a second, independent
+// implementation of golden.md §2's rules, deliberately: the pins compare this reading against
+// the parser's on every run, so the two cannot drift silently, and two independent readings of
+// one spec is what the two-tool corpus exists to buy.
 
 // The tiers are listed where the pure alternations are computed, because no shape distinguishes
 // them. golden.md §2 has the reasoning and the hazard.

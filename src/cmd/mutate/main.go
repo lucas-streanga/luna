@@ -704,8 +704,10 @@ var mutants = []mutant{
 
 	// --- splice: §2.1's placement and §2.2's deferral ---
 	//
-	// The parser is not written yet, so these reach the machinery under it. `golden_bridge.go` is
-	// deliberately not mutated: it is scaffolding, deleted when Parse lands.
+	// These reach the machinery under the parser directly. `golden_bridge.go` gets its own
+	// mutant at the table's tail: it stays as the derivation oracle (parser-implementation.md
+	// §4.10), and the differential pinning it against the parser needs a mutant that moves one
+	// side alone, which nothing in the shared machinery can.
 	//
 	// **Several of these panic rather than fail**, because the package checks its preconditions
 	// always and on purpose, and a panic ends the test binary, so only the first test to reach it
@@ -890,6 +892,16 @@ var mutants = []mutant{
 		old:    "\t\tif isTrivia(kid.Kind()) {\n\t\t\tcontinue\n\t\t}",
 		new:    "\t\tif false {\n\t\t\tcontinue\n\t\t}",
 		expect: "TestGoldens",
+	},
+	{
+		// The oracle diverges from the parser on one elision, which only the differential's
+		// class of check can see: every other mutant corrupts machinery both readings share, so
+		// their trees move together and the comparison stays green.
+		name:   "the oracle stops eliding a tier",
+		file:   "oracle/parser/golden_bridge.go",
+		old:    `	"PrefixExpr": true, "ApplyExpr": true, "PostfixExpr": true, "Primary": true,`,
+		new:    `	"PrefixExpr": true, "ApplyExpr": true, "PostfixExpr": true,`,
+		expect: "TestSpecCorpusDifferential",
 	},
 }
 
