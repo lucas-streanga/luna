@@ -1,0 +1,55 @@
+// Partial application (functions §6): `_` marks the open argument positions. To the grammar it
+// is an ordinary WILDCARD Primary in Arg position; the sugar is semantics'.
+_ = f(_, 5, _);
+_ = map(xs, add(5, _));
+---
+File 0..214
+  Statement 174..189
+    SimpleStmt 174..188
+      Assignment 174..188
+        AssignTarget 174..175
+          WILDCARD 174..175 "_"
+        ASSIGN 176..177 "="
+        PostfixExpr 178..188
+          IDENT 178..179 "f"
+          Postfix 179..188
+            LPAREN 179..180 "("
+            ArgList 180..187
+              Arg 180..181
+                WILDCARD 180..181 "_"
+              COMMA 181..182 ","
+              Arg 183..184
+                INT_DEC 183..184 "5"
+              COMMA 184..185 ","
+              Arg 186..187
+                WILDCARD 186..187 "_"
+            RPAREN 187..188 ")"
+    SEMICOLON 188..189 ";"
+  Statement 190..213
+    SimpleStmt 190..212
+      Assignment 190..212
+        AssignTarget 190..191
+          WILDCARD 190..191 "_"
+        ASSIGN 192..193 "="
+        PostfixExpr 194..212
+          IDENT 194..197 "map"
+          Postfix 197..212
+            LPAREN 197..198 "("
+            ArgList 198..211
+              Arg 198..200
+                IDENT 198..200 "xs"
+              COMMA 200..201 ","
+              Arg 202..211
+                PostfixExpr 202..211
+                  IDENT 202..205 "add"
+                  Postfix 205..211
+                    LPAREN 205..206 "("
+                    ArgList 206..210
+                      Arg 206..207
+                        INT_DEC 206..207 "5"
+                      COMMA 207..208 ","
+                      Arg 209..210
+                        WILDCARD 209..210 "_"
+                    RPAREN 210..211 ")"
+            RPAREN 211..212 ")"
+    SEMICOLON 212..213 ";"

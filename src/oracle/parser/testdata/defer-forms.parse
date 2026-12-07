@@ -1,0 +1,52 @@
+// DeferStmt's two bodies. The block form still takes the terminator no CompoundStmt block
+// does; the simple form here is an immediately called literal, `defer` deferring the call.
+defer { close(fd); };
+defer (fn () => { flush(); })();
+---
+File 0..238
+  Statement 183..204
+    DeferStmt 183..204
+      KW_DEFER 183..188 "defer"
+      Block 189..203
+        LBRACE 189..190 "{"
+        Statement 191..201
+          SimpleStmt 191..200
+            PostfixExpr 191..200
+              IDENT 191..196 "close"
+              Postfix 196..200
+                LPAREN 196..197 "("
+                ArgList 197..199
+                  Arg 197..199
+                    IDENT 197..199 "fd"
+                RPAREN 199..200 ")"
+          SEMICOLON 200..201 ";"
+        RBRACE 202..203 "}"
+      SEMICOLON 203..204 ";"
+  Statement 205..237
+    DeferStmt 205..237
+      KW_DEFER 205..210 "defer"
+      SimpleStmt 211..236
+        PostfixExpr 211..236
+          Primary 211..234
+            LPAREN 211..212 "("
+            FnLit 212..233
+              KW_FN 212..214 "fn"
+              LPAREN 215..216 "("
+              RPAREN 216..217 ")"
+              FAT_ARROW 218..220 "=>"
+              Block 221..233
+                LBRACE 221..222 "{"
+                Statement 223..231
+                  SimpleStmt 223..230
+                    PostfixExpr 223..230
+                      IDENT 223..228 "flush"
+                      Postfix 228..230
+                        LPAREN 228..229 "("
+                        RPAREN 229..230 ")"
+                  SEMICOLON 230..231 ";"
+                RBRACE 232..233 "}"
+            RPAREN 233..234 ")"
+          Postfix 234..236
+            LPAREN 234..235 "("
+            RPAREN 235..236 ")"
+      SEMICOLON 236..237 ";"

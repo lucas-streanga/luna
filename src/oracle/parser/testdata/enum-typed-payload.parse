@@ -1,0 +1,61 @@
+// VariantPayload's Type arm, which no spec block writes: a payload may be a type as well as a
+// bracketed shape, and one enum may mix the two.
+const opt = enum { some: int, none, };
+const shape = enum { circle: ['radius' => int], label: string, };
+---
+File 0..250
+  Declaration 145..183
+    BindingDecl 145..183
+      KW_CONST 145..150 "const"
+      Binder 151..154
+        IDENT 151..154 "opt"
+      ASSIGN 155..156 "="
+      Initializer 157..182
+        EnumLit 157..182
+          KW_ENUM 157..161 "enum"
+          LBRACE 162..163 "{"
+          VariantDecls 164..180
+            VariantDecl 164..173
+              IDENT 164..168 "some"
+              COLON 168..169 ":"
+              Type 170..173
+                IDENT 170..173 "int"
+            COMMA 173..174 ","
+            VariantDecl 175..179
+              IDENT 175..179 "none"
+            COMMA 179..180 ","
+          RBRACE 181..182 "}"
+      SEMICOLON 182..183 ";"
+  Declaration 184..249
+    BindingDecl 184..249
+      KW_CONST 184..189 "const"
+      Binder 190..195
+        IDENT 190..195 "shape"
+      ASSIGN 196..197 "="
+      Initializer 198..248
+        EnumLit 198..248
+          KW_ENUM 198..202 "enum"
+          LBRACE 203..204 "{"
+          VariantDecls 205..246
+            VariantDecl 205..230
+              IDENT 205..211 "circle"
+              COLON 211..212 ":"
+              PayloadShape 213..230
+                LBRACKET 213..214 "["
+                PayloadFields 214..229
+                  PayloadField 214..229
+                    StringLit 214..222
+                      STRING_SQ 214..222 "'radius'"
+                    FAT_ARROW 223..225 "=>"
+                    Type 226..229
+                      IDENT 226..229 "int"
+                RBRACKET 229..230 "]"
+            COMMA 230..231 ","
+            VariantDecl 232..245
+              IDENT 232..237 "label"
+              COLON 237..238 ":"
+              Type 239..245
+                IDENT 239..245 "string"
+            COMMA 245..246 ","
+          RBRACE 247..248 "}"
+      SEMICOLON 248..249 ";"

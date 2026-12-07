@@ -603,8 +603,10 @@ edit for any of them: all nine `: type =` sites in the specs were already type e
 #### 4.7.4 The ternary junction: `?` after an `is`/`as` type, and the first that needs context
 
 The three above were settled by rulings or by predicates over a bounded window. The golden-gap
-analysis found a fourth (R273), and it is different in kind: **no token window decides it**,
-because the grammar disambiguates by derivation context.
+analysis found a fourth, and it is different in kind: **no token window decides it**, because
+the grammar disambiguates by derivation context. Nothing here is a language decision — §0 is
+unchanged and was never ambiguous — so this section and Flagged's note are the record, with no
+ruling behind them.
 
 After an `is`/`as` type, a `QUESTION` may extend the `PostfixType` or open the enclosing
 `Conditional`. The greedy reading was the original code and it was wrong: `_ = x is int ? a : b;`
@@ -1263,8 +1265,8 @@ starts**, and so that the API is judged by a real caller before the parser exist
 - **The mismatched-bracket heuristic** (§7.2 layer 3). The scaffold is well defined when brackets
   nest; what it should do with `([)]` is not, and the answer wants real cases.
 - **Whether the assignment scan and §7.2 layer 3's bracket scaffold are one thing** — see below;
-  §4.7.1's and §4.7.4's junctions are the ones that stay parser problems, R271 and R273 having
-  recorded them in grammar.md rather than changing §0.
+  §4.7.1's and §4.7.4's junctions are the ones that stay parser problems, both recorded in
+  grammar.md's Flagged section rather than changing §0.
 - **Whether the assignment junction's scan and §7.2 layer 3's bracket scaffold are one thing.**
   Both are a linear pass matching `()[]{}` over the token stream, and the second does not exist
   yet. Deciding now would be designing recovery from the expression grammar's side.

@@ -873,11 +873,14 @@ var mutants = []mutant{
 		expect: "TestGoldens",
 	},
 	{
+		// Every walk over the golden corpora is quadratic under this mutant and can outlast the
+		// timeout, so TestTreeNavigation, which owns the rule but runs late, may never fire; the
+		// expectation names the first reporter instead, per the panic-class note above.
 		name:   "children are walked one node at a time",
 		file:   "oracle/parser/tree.go",
 		old:    `	for i := n.id + 1; i < n.id+NodeID(d.size); i += NodeID(n.t.nodes[i].size) {`,
 		new:    `	for i := n.id + 1; i < n.id+NodeID(d.size); i++ {`,
-		expect: "TestTreeNavigation",
+		expect: "TestBuildZeroWidthLeaf",
 	},
 	{
 		name:   "a node's text stops one byte short",
@@ -904,7 +907,7 @@ var mutants = []mutant{
 		expect: "TestSpecCorpusDifferential",
 	},
 
-	// --- the ternary junction: §4.7.4's context bit and window (R273) ---
+	// --- the ternary junction: §4.7.4's context bit and window ---
 	{
 		// A nested conditional's arm then claims a question the type owns, which only the
 		// parenthesized golden statement reaches: at the top level the restore has already

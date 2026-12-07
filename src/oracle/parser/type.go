@@ -81,7 +81,7 @@ func (p *parser) postfixType() {
 	p.complete(w)
 }
 
-// typeQuestion is the ternary junction (§4.7.4, R273): a QUESTION here may extend the type or
+// typeQuestion is the ternary junction (§4.7.4): a QUESTION here may extend the type or
 // open an enclosing Conditional, and `x is int ? a : b` derives only as the ternary. Where no
 // conditional can claim one the greedy reading is exact and kept; where one can, the token
 // after the QUESTION decides, an operand meaning the ternary's arm, except for AMP, which both

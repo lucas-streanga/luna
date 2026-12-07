@@ -780,7 +780,7 @@ list of things that are *not* on this page.
 
 ## Flagged: hazards and the corners
 
-**Three junctions need more than one token, and they need different amounts** (R271, R273). The
+**Three junctions need more than one token, and they need different amounts** (R271). The
 LL(1) claims elsewhere in this file are otherwise unqualified. The history of this sentence is
 its own warning: it first claimed one such place, writing the parser made it two, and probing
 the corners past the generation ceiling made it three.
@@ -805,7 +805,7 @@ production. This is the ordinary gap between LL and LR rather than a defect in Â
 needs none of it, and nothing here is ambiguous. It is recorded because the claim above used to
 say it did not exist.
 
-**The ternary junction needs context as well as tokens** (R273). After `is`/`as`, a `QUESTION`
+**The ternary junction needs context as well as tokens.** After `is`/`as`, a `QUESTION`
 may extend the `PostfixType` or open the enclosing `Conditional`, and one window holds both
 readings: `x is int ? &y : z` is a ternary whose arm takes a reference, `x is int? & y` an
 intersection, and `c ? x is int? & w : y` the same intersection *because* the conditional's

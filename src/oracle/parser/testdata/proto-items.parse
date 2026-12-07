@@ -1,0 +1,51 @@
+// ProtoItem's other two arms: the apply item, and identityEquality, a spelling-matched IDENT
+// rather than a keyword. The members carry the forms proto-member-grants leaves out: an
+// optional member with a type and a default, and a bare initialized one.
+const p = proto {
+  apply Comparable;
+  identityEquality;
+  var cache?: table = [];
+  let kind = 'basic';
+};
+---
+File 0..366
+  Declaration 257..365
+    BindingDecl 257..365
+      KW_CONST 257..262 "const"
+      Binder 263..264
+        IDENT 263..264 "p"
+      ASSIGN 265..266 "="
+      Initializer 267..364
+        ProtoLit 267..364
+          KW_PROTO 267..272 "proto"
+          LBRACE 273..274 "{"
+          ProtoItem 277..294
+            KW_APPLY 277..282 "apply"
+            IDENT 283..293 "Comparable"
+            SEMICOLON 293..294 ";"
+          ProtoItem 297..314
+            IDENT 297..313 "identityEquality"
+            SEMICOLON 313..314 ";"
+          ProtoItem 317..340
+            MemberDecl 317..340
+              KW_VAR 317..320 "var"
+              IDENT 321..326 "cache"
+              QUESTION 326..327 "?"
+              COLON 327..328 ":"
+              Type 329..334
+                IDENT 329..334 "table"
+              ASSIGN 335..336 "="
+              TableLit 337..339
+                LBRACKET 337..338 "["
+                RBRACKET 338..339 "]"
+              SEMICOLON 339..340 ";"
+          ProtoItem 343..362
+            MemberDecl 343..362
+              KW_LET 343..346 "let"
+              IDENT 347..351 "kind"
+              ASSIGN 352..353 "="
+              StringLit 354..361
+                STRING_SQ 354..361 "'basic'"
+              SEMICOLON 361..362 ";"
+          RBRACE 363..364 "}"
+      SEMICOLON 364..365 ";"

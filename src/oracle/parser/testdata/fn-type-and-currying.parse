@@ -1,0 +1,46 @@
+// The bare `fn` PrimaryType: one token, against FnType's two-token `fn (` opening. And a
+// curried literal: FnBody is an Expr, and a function literal is one, so the arrow nests right.
+let f: fn = g;
+const add = fn (a) => fn (b) => a + b;
+---
+File 0..240
+  Declaration 186..200
+    BindingDecl 186..200
+      KW_LET 186..189 "let"
+      Binder 190..191
+        IDENT 190..191 "f"
+      COLON 191..192 ":"
+      Type 193..195
+        KW_FN 193..195 "fn"
+      ASSIGN 196..197 "="
+      Initializer 198..199
+        IDENT 198..199 "g"
+      SEMICOLON 199..200 ";"
+  Declaration 201..239
+    BindingDecl 201..239
+      KW_CONST 201..206 "const"
+      Binder 207..210
+        IDENT 207..210 "add"
+      ASSIGN 211..212 "="
+      Initializer 213..238
+        FnLit 213..238
+          KW_FN 213..215 "fn"
+          LPAREN 216..217 "("
+          ParamList 217..218
+            Param 217..218
+              IDENT 217..218 "a"
+          RPAREN 218..219 ")"
+          FAT_ARROW 220..222 "=>"
+          FnLit 223..238
+            KW_FN 223..225 "fn"
+            LPAREN 226..227 "("
+            ParamList 227..228
+              Param 227..228
+                IDENT 227..228 "b"
+            RPAREN 228..229 ")"
+            FAT_ARROW 230..232 "=>"
+            Additive 233..238
+              IDENT 233..234 "a"
+              PLUS 235..236 "+"
+              IDENT 237..238 "b"
+      SEMICOLON 238..239 ";"

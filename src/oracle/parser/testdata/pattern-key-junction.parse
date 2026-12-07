@@ -1,0 +1,120 @@
+// TablePatEntry's key junction: a leading string or integer is a KeyLit or a LiteralPattern,
+// and only the arrow after it says which, so the wrapper is chosen retroactively. A range or
+// an alternation may then grow around the pattern reading.
+_ = match (t) {
+  [1 => v] => v,
+  [1, 2] => 0,
+  [-1 => x] => x,
+  [1..5] => 2,
+  [1 | 2] => 1,
+  .{circle ['radius' => r]} => r,
+};
+---
+File 0..382
+  Statement 248..381
+    SimpleStmt 248..380
+      Assignment 248..380
+        AssignTarget 248..249
+          WILDCARD 248..249 "_"
+        ASSIGN 250..251 "="
+        MatchExpr 252..380
+          KW_MATCH 252..257 "match"
+          LPAREN 258..259 "("
+          IDENT 259..260 "t"
+          RPAREN 260..261 ")"
+          LBRACE 262..263 "{"
+          MatchArms 266..378
+            MatchArm 266..279
+              TablePattern 266..274
+                LBRACKET 266..267 "["
+                TablePatEntries 267..273
+                  TablePatEntry 267..273
+                    KeyLit 267..268
+                      INT_DEC 267..268 "1"
+                    FAT_ARROW 269..271 "=>"
+                    IDENT 272..273 "v"
+                RBRACKET 273..274 "]"
+              FAT_ARROW 275..277 "=>"
+              IDENT 278..279 "v"
+            COMMA 279..280 ","
+            MatchArm 283..294
+              TablePattern 283..289
+                LBRACKET 283..284 "["
+                TablePatEntries 284..288
+                  TablePatEntry 284..285
+                    LiteralPattern 284..285
+                      INT_DEC 284..285 "1"
+                  COMMA 285..286 ","
+                  TablePatEntry 287..288
+                    LiteralPattern 287..288
+                      INT_DEC 287..288 "2"
+                RBRACKET 288..289 "]"
+              FAT_ARROW 290..292 "=>"
+              INT_DEC 293..294 "0"
+            COMMA 294..295 ","
+            MatchArm 298..312
+              TablePattern 298..307
+                LBRACKET 298..299 "["
+                TablePatEntries 299..306
+                  TablePatEntry 299..306
+                    KeyLit 299..301
+                      MINUS 299..300 "-"
+                      INT_DEC 300..301 "1"
+                    FAT_ARROW 302..304 "=>"
+                    IDENT 305..306 "x"
+                RBRACKET 306..307 "]"
+              FAT_ARROW 308..310 "=>"
+              IDENT 311..312 "x"
+            COMMA 312..313 ","
+            MatchArm 316..327
+              TablePattern 316..322
+                LBRACKET 316..317 "["
+                TablePatEntries 317..321
+                  TablePatEntry 317..321
+                    RangePattern 317..321
+                      LiteralPattern 317..318
+                        INT_DEC 317..318 "1"
+                      RANGE 318..320 ".."
+                      LiteralPattern 320..321
+                        INT_DEC 320..321 "5"
+                RBRACKET 321..322 "]"
+              FAT_ARROW 323..325 "=>"
+              INT_DEC 326..327 "2"
+            COMMA 327..328 ","
+            MatchArm 331..343
+              TablePattern 331..338
+                LBRACKET 331..332 "["
+                TablePatEntries 332..337
+                  TablePatEntry 332..337
+                    AltPattern 332..337
+                      LiteralPattern 332..333
+                        INT_DEC 332..333 "1"
+                      BAR 334..335 "|"
+                      LiteralPattern 336..337
+                        INT_DEC 336..337 "2"
+                RBRACKET 337..338 "]"
+              FAT_ARROW 339..341 "=>"
+              INT_DEC 342..343 "1"
+            COMMA 343..344 ","
+            MatchArm 347..377
+              VariantPattern 347..372
+                DOT 347..348 "."
+                LBRACE 348..349 "{"
+                VariantName 349..355
+                  IDENT 349..355 "circle"
+                TablePattern 356..371
+                  LBRACKET 356..357 "["
+                  TablePatEntries 357..370
+                    TablePatEntry 357..370
+                      KeyLit 357..365
+                        StringLit 357..365
+                          STRING_SQ 357..365 "'radius'"
+                      FAT_ARROW 366..368 "=>"
+                      IDENT 369..370 "r"
+                  RBRACKET 370..371 "]"
+                RBRACE 371..372 "}"
+              FAT_ARROW 373..375 "=>"
+              IDENT 376..377 "r"
+            COMMA 377..378 ","
+          RBRACE 379..380 "}"
+    SEMICOLON 380..381 ";"

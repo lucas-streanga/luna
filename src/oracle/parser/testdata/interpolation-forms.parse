@@ -1,0 +1,46 @@
+// INTERP_IDENT: the braceless `$name` piece beside a spliced one. Then a string literal inside
+// a splice inside a string, where the lexer's mode stack and the parser's recursion meet.
+_ = "$name and ${x}";
+_ = "a ${f('inner')} b";
+---
+File 0..234
+  Statement 187..208
+    SimpleStmt 187..207
+      Assignment 187..207
+        AssignTarget 187..188
+          WILDCARD 187..188 "_"
+        ASSIGN 189..190 "="
+        StringLit 191..207
+          DQ_OPEN 191..192 "\""
+          INTERP_IDENT 192..197 "$name"
+          DQ_TEXT 197..202 " and "
+          Splice 202..206
+            INTERP_OPEN 202..204 "${"
+            IDENT 204..205 "x"
+            INTERP_CLOSE 205..206 "}"
+          DQ_CLOSE 206..207 "\""
+    SEMICOLON 207..208 ";"
+  Statement 209..233
+    SimpleStmt 209..232
+      Assignment 209..232
+        AssignTarget 209..210
+          WILDCARD 209..210 "_"
+        ASSIGN 211..212 "="
+        StringLit 213..232
+          DQ_OPEN 213..214 "\""
+          DQ_TEXT 214..216 "a "
+          Splice 216..229
+            INTERP_OPEN 216..218 "${"
+            PostfixExpr 218..228
+              IDENT 218..219 "f"
+              Postfix 219..228
+                LPAREN 219..220 "("
+                ArgList 220..227
+                  Arg 220..227
+                    StringLit 220..227
+                      STRING_SQ 220..227 "'inner'"
+                RPAREN 227..228 ")"
+            INTERP_CLOSE 228..229 "}"
+          DQ_TEXT 229..231 " b"
+          DQ_CLOSE 231..232 "\""
+    SEMICOLON 232..233 ";"
