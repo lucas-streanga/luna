@@ -4,13 +4,13 @@ Token inventory for the Luna lexer, cross-referenced from every spec in the repo
 (keywords.md is the keyword authority; lexical-structure.md the encoding, identifier,
 and comment authority; operators.md and associativity.md the operator catalogue; literal
 forms from int.md §7, double.md §8, string.md §5, bytes.md §7, regex.md §2–3,
-command.md §2–3; punctuation confirmed against every code sample in the corpus). Regexes target **Go's `regexp` package (RE2)**.
+command.md §2–3; punctuation confirmed against every code sample in the corpus). Patterns below are written in **RE2 syntax**, the dialect the Rust `regex` crate implements (R273).
 
 Conventions used throughout:
 
 - Input must be valid UTF-8; the lexer rejects anything else before tokenizing
   (lexical-structure §1). Every pattern below then operates on ASCII bytes only.
-- Patterns are written unanchored. In the scanner, anchor with `\A` (Go supports it) and
+- Patterns are written unanchored. In the scanner, anchor with `\A` (RE2 supports it) and
   match at the current offset.
 - The lexer emits **one token per lexeme**. Tokens with positional dual roles (`!` not vs.
   errorable, `&` reference vs. intersection, `@` type-of vs. refinement, `?` in `a?.b` vs.
@@ -27,7 +27,7 @@ orderings, the flagged hazards — but not a second copy of these rows. `§n` in
 column points at the section that owns the explanation. Attempt order is **not** given by this
 table's row order; §8 gives it for `DEFAULT`/`INTERP_EXPR` and §6 for the literal modes.
 
-| Token | Name | Category | Go regex (RE2) |
+| Token | Name | Category | Pattern (RE2) |
 |-|-|-|-|
 | spaces, tabs, newlines | `WHITESPACE` | trivia §2 | `[ \t\r\n]+` — one token per maximal run. Also the stripped trailing whitespace of a `"""` line (R246) |
 | a line's leading margin | `MARGIN` | trivia §2 | the closing delimiter's exact indentation bytes, at the start of every content line of a triple literal (R246); a non-blank line not beginning with them is `L0014` |
@@ -388,7 +388,7 @@ underflow — is normal IEEE behaviour and is not diagnosed.
 §0 lists these as `operator §5` (37) and `punctuation §5` (10), grouped longest-first within
 each family; §8 gives the normative global order.
 
-Notes. The pipe tokens are written with the hex escape `\x7c` (Go regex for `|`) so the
+Notes. The pipe tokens are written with the hex escape `\x7c` (RE2 for `|`) so the
 patterns survive markdown table rendering byte-for-byte. There is
 no unary `+`, no `===`/`!==`, no bitwise tokens, and no `&&=`
 /`||=` (numeric-operators §1.1; associativity §4; int §8). The **conditional** `c ? a : b`
@@ -615,9 +615,12 @@ corresponds to a catchable type in the errors §2 hierarchy.
 ## Flagged: complex, context-sensitive, or non-regular tokens
 
 The brief asked for anything very complex or backtracking-heavy to be flagged. One
-framing note first: Go's `regexp` is **RE2**. It never backtracks — every pattern runs in
-time linear in the input, and backreferences/lookaround don't exist in the engine. So
-nothing in this file can be slow at runtime; the real hazards are tokens that are
+framing note first: the engine is **RE2-lineage** — a Thompson-NFA automaton, not a
+backtracker. It never backtracks, every pattern runs in time linear in the input, and
+backreferences/lookaround do not exist in it. That guarantee is a property of the engine
+*family*, not of any one library, which is why the change of host language does not touch this
+section (R273): the Rust `regex` crate is the same lineage with the same linear-time guarantee.
+So nothing in this file can be slow at runtime; the real hazards are tokens that are
 **context-sensitive or non-regular**, which no RE2 pattern (indeed no regex) can express
 alone. Those are flagged below, along with two patterns that would be ReDoS-shaped in a
 backtracking engine but are safe here.
@@ -689,8 +692,9 @@ implements, so this regex is the complete rule and no depth counter is needed.
 first-sets, the textbook catastrophic-backtracking shape on adversarial input such as a
 long backslash run with no closing quote. RE2 would run it in linear time anyway, but
 this file uses the unrolled-loop form `[^X\\]*(?:\\.[^X\\]*)*` throughout, which is
-equivalent, is linear even in a backtracking engine, and keeps the patterns portable if
-the lexer ever leaves Go's `regexp`. Net: nothing in this file can exhibit extensive
+equivalent, is linear even in a backtracking engine, and keeps the patterns portable across
+engines. That portability already earned itself once: the patterns survived the change of
+implementation language byte-for-byte (R273). Net: nothing in this file can exhibit extensive
 backtracking, under RE2 by engine guarantee and elsewhere by construction.
 
 **F6 — Ordering is load-bearing.** The maximal-munch chains in §8 are correctness

@@ -1,40 +1,45 @@
-
-**Every prefix is its stage's initial**, which is what makes the letter guessable from the name
-and the name recoverable from a code. `P` is the one that had to be chosen rather than derived —
-`S` was already Semantic — so the stage is named **Parse** and not "Syntax", or the mnemonic would
-hold for eight rows and break on the ninth (R240, corrected here).
 # Compiler implementation
 
 This document specifies the high-level structure of the Luna compiler: its phase pipeline, where
 work parallelizes, the typed intermediate representation (the **Luna IR**), the optimization
 passes that run on it, how compile-time evaluation (comptime) fits, and how the IR is lowered to
-**Go source** for the Go toolchain to build. It is an implementation blueprint, not a
-user-facing language spec; it refers throughout to the language specs that fix the semantics it
-implements.
+**machine code** through cranelift. It is an implementation blueprint, not a user-facing language
+spec; it refers throughout to the language specs that fix the semantics it implements.
 
 The two load-bearing choices:
 
-- **Generate Go, not VM bytecode.** Luna's runtime *is* Go: garbage collection is Go's GC
-  (value-representation §6), and green threads are goroutines. A custom bytecode VM would discard
-  the reason Go was chosen. So the backend emits Go source and hands it to the Go toolchain,
-  inheriting Go's register allocation, machine-code generation, GC, and scheduler.
-- **Keep a typed IR between analysis and Go.** The compiler does **not** emit Go straight from the
-  AST. It lowers the typed AST to a **Luna IR** (a typed, lowered tree, not a linear instruction
-  stream), runs Luna-semantic optimization passes there, and emits Go from the optimized IR. This
-  is where the language specs' optimizations live (constraint-check elision, const-table
-  specialization, protocol-member resolution — R144) and where **comptime** is evaluated, none of which
-  Go's compiler can do, because by the time it sees Go source the Luna semantics are gone.
+- **Compile to machine code ourselves, not to another language's source and not to VM bytecode**
+  (R273). The compiler is written in **Rust** and codegen is **cranelift**: the backend lowers the
+  Luna IR to CLIF, cranelift's IR, and cranelift emits native code. The runtime is **ours** —
+  reference counting owns lifetime (value-representation §6, R274), and green threads run on our
+  own scheduler (§7.3). Nothing about the value representation, the collector, or the task model
+  is inherited from a host language, which is what lets each of them be chosen for Luna rather
+  than accommodated.
+- **Keep a typed IR between analysis and codegen.** The compiler does **not** emit CLIF straight
+  from the AST. It lowers the typed AST to a **Luna IR** (a typed, lowered tree, not a linear SSA
+  instruction stream), runs Luna-semantic optimization passes there, and emits CLIF from the
+  optimized IR. This is where the language specs' optimizations live (constraint-check elision,
+  const-table specialization, protocol-member resolution — R144) and where **comptime** is
+  evaluated, none of which a general-purpose backend can do, because by the time it sees CLIF the
+  Luna semantics are gone. The IR is also **the codegen fork point**: a future wasm target would
+  lower IR → wasm directly rather than reaching cranelift at all (§7, R273).
 
 ---
 
 ## 0. Target
 
-The compiler targets **`linux-x86-64` only, for now**. This is a sequencing decision, not a
-design one: the Go backend is inherently multi-platform, but pinning one target lets
-platform-relative surfaces (`std.platform`, the `path` predicate, the errno grounding of
-`std.io`'s error hierarchy, io-errors spec) be specified concretely against one ABI instead of
-abstractly against all of them. Widening the target set revisits exactly those named
-surfaces and nothing else.
+The ruled target set is **`linux-x86-64` and `linux-arm64`** — 64-bit only, §1.8 — and
+`linux-x86-64` is the one against which platform-relative surfaces are specified concretely.
+That asymmetry is a sequencing decision, not a design one: pinning a *reference* target lets
+`std.platform`, the `path` predicate, and the errno grounding of `std.io`'s error hierarchy
+(io-errors spec) be written against one ABI instead of abstractly against all of them, while the
+second architecture keeps the target set from being secretly singular — a portability claim with
+one target is untested by construction. Widening further revisits exactly those named surfaces
+and nothing else.
+
+Two targets rather than one also widens the determinism-audit surface §6.3 enumerates, which is
+the point: every channel through which the host could leak into a comptime result now has two
+architectures to be identical across, so the audit is checked rather than asserted.
 
 ## 0.1 The `luna` binary: flags and composition
 
@@ -50,23 +55,19 @@ One binary, the complete suite. Known flags:
 | `-l` | `--lsp` | run the language server on stdio |
 | `-d` | `--debugger` | run the program under the debugger |
 
-**The bundled Go toolchain (R233).** The `luna` binary ships the pinned Go toolchain *inside* it,
-so a user compiling a Luna program **never installs Go**. This is what completes the one-binary
-claim: the backend emits Go source (§1.7) and the toolchain that consumes it is Luna's own, not a
-prerequisite discovered on the host — and Go's BSD-3-Clause license permits the redistribution,
-the attribution notice it requires shipping alongside. Two consequences are load-bearing. The pin
-is **dual-purpose** — both the toolchain that builds a program and the language floor of the
-`go.mod` the compiler emits (§1.8) — and because it ships with `luna`, that floor is an internal
-detail with no user-facing version to negotiate. And current Go distributions carry **no
-precompiled standard library**, so the bundle carries Go's `src/` (which cross-compilation needs
-anyway, §1.8) and the first build on a machine compiles the standard-library packages it touches
-before the cache is warm; that cache is **Luna's**, under `$HOME/.lunalang/`
-(incremental-compilation spec), never the user's default `GOCACHE`. Three parts of a stock Go
-distribution are **excluded** from the bundle — `cmd/vendor/.../pprof` (Apache-2.0),
-`crypto/internal/boring` (an OpenSSL/SSLeay/ISC composite, inert without
-`GOEXPERIMENT=boringcrypto`), and the race detector's `.syso` blobs (LLVM compiler-rt) — none
-reachable when emitting machine code, each carrying an attribution obligation that would otherwise
-attach to the `luna` distribution for code that never runs.
+**One binary, no external toolchain (R273, retiring R233).** The `luna` binary contains the whole
+pipeline — frontend, IR, evaluator, and `cranelift-codegen` linked in as a library — so a user
+compiling a Luna program installs **nothing else**: no C compiler, no linker shipped separately,
+no host language's toolchain discovered on the machine. R233 bought this property by bundling a
+pinned Go toolchain *inside* `luna`, which worked but priced the one-binary claim at a second
+language distribution plus its licensing surface; owning codegen delivers the same property for
+the cost of a library dependency, and that is a distribution win rather than a lateral move. R233's
+three excluded Go subtrees, its `go.mod` language floor, and its separate-attribution bundle all
+retire with the toolchain.
+
+The build cache is **Luna's own**, under `$HOME/.lunalang/` (incremental-compilation spec), and is
+now ours end to end rather than layered over a host cache — which is what lets its key be exactly
+the inputs R149 names (below) instead of those inputs plus whatever a borrowed cache keyed on.
 
 **Run mode and the binary cache.** `luna someProgram` compiles (if needed) and runs. Builds
 are **content-addressed**: the cache key is a hash over the resolved module set's sources
@@ -114,8 +115,8 @@ source roots
   -> semantic analysis   (typed AST)               [parallel by DAG layer]
   -> lower to Luna IR    (typed IR)
   -> optimize IR         (comptime, elision, specialization, member resolution)
-  -> emit Go             (Go source per module)    [parallel per module]
-  -> assemble + build    (Go program -> Go toolchain -> binary)
+  -> emit CLIF           (cranelift IR per module) [parallel per module]
+  -> assemble + build    (cranelift -> objects -> link -> binary)
 ```
 
 Each phase is described below. The parallelism structure (§2) and the error model (§3) cut across
@@ -353,9 +354,9 @@ another module.
 The Luna-semantic optimization passes (§5) run on the IR: **comptime evaluation** (§6),
 **constraint-check elision**, **const-table specialization**, **protocol-member
 resolution** (R144), and ordinary constant folding and dead-code elimination where Luna semantics
-make them safe. These are the optimizations Go cannot perform because they depend on Luna-level
-invariants (a constraint predicate, a frozen table's shape, a statically-known protocol set) that
-are erased by the time Go source exists.
+make them safe. These are the optimizations **no general-purpose backend can perform**, because
+they depend on Luna-level invariants (a constraint predicate, a frozen table's shape, a
+statically-known protocol set) that are erased by the time CLIF exists.
 
 This phase is **DAG-ordered, on bodies** (R191): comptime evaluation *executes* imported pure
 functions — `sqrt(2.0)` folds by running `sqrt` — which needs the **dependency's IR**: bodies,
@@ -365,75 +366,88 @@ specialization and protocol-member resolution chase imported consts the same way
 optimize **in DAG layers**, like analysis; the purely local passes (elision, dead code, local
 folding) run freely within each module.
 
-### 1.7 Emit Go
+### 1.7 Emit CLIF
 
-The optimized IR is lowered to **Go source**, per module, **fully parallel** (§2): a module's
-emission reads only its **own** optimized IR — every cross-module fact was resolved *into* the
-IR by §1.6 — so a module emits the moment it finishes optimizing, pipelined, with no phase
-barrier (R191). Emission maps the IR onto
-Go constructs (§7): the `lval` onto a Go struct, the `typetable` onto emitted Go data, green
-threads onto goroutines, Luna's error model onto Go panic/recover and returned lvals, `defer` onto
-scoped cleanup (defer spec).
+The optimized IR is lowered to **CLIF**, cranelift's IR, per module, **fully parallel** (§2): a
+module's emission reads only its **own** optimized IR — every cross-module fact was resolved
+*into* the IR by §1.6 — so a module emits the moment it finishes optimizing, pipelined, with no
+phase barrier (R191). Emission maps the IR onto CLIF and runtime calls (§7): the `lval` onto a
+two-word value, the `typetable` onto emitted static data, green threads onto our scheduler,
+Luna's error model onto returned lvals and explicit propagation, `defer` onto scoped cleanup
+(defer spec).
 
-**Valid IR implies valid Go, so a Go compile failure is always a compiler bug.** By the time
+**Valid IR implies valid CLIF, so a verifier rejection is always a compiler bug.** By the time
 emission runs, the IR has passed semantic analysis (§1.4) and is well-typed by construction. So
 every user error, lexical, syntactic, semantic, has already been reported *before* emission, and
-the emitted Go is guaranteed to compile. This fixes a clean error-domain split:
+the emitted CLIF is guaranteed to pass cranelift's verifier. This fixes a clean error-domain
+split:
 
-- **All user errors live before emission** (lex, parse, analyze). Users never see a Go compile
-  error.
-- **A Go compile failure is an internal compiler error (ICE)**, never surfaced as if the user did
-  something wrong. If valid IR produces Go that Go rejects, the emitter is wrong, and it is
-  reported as a compiler bug.
+- **All user errors live before emission** (lex, parse, analyze). Users never see a backend error.
+- **A CLIF verifier rejection is an internal compiler error (ICE)**, never surfaced as if the user
+  did something wrong. If valid IR produces CLIF that cranelift rejects, the emitter is wrong, and
+  it is reported as a compiler bug.
+
+This is the **same contract against a different oracle** (R273), and the new oracle is the
+stronger one: the CLIF verifier is a library call in our own process, so the check runs
+**in-process and on demand** — enableable in debug builds, in the test suite, and on every fuzz
+case — where a host compiler's accept/reject was a subprocess away. Two language rules lean on
+this contract and are re-grounded rather than inherited: R159's unused-binding error and the
+unused-import rule, which under R233 were corroborated by the host rejecting unused imports and
+now stand on their own merits (variables §4.1, modules §7).
 
 A consequence is that user-facing **source mapping is only needed for runtime positions**, not
-compile-time ones: there are no user-visible Go compile errors to map back, only runtime
-panics, which arise in valid emitted Go and are mapped to Luna source with Go `//line` directives
-so stack traces report Luna file and line.
+compile-time ones: there are no user-visible backend compile errors to map back, only runtime
+panics. Mapping them is now **ours to emit**, and it replaces a mechanism that was doing two jobs
+for free. The host's line directives previously mapped emitted source back to Luna, serving both
+the panic traces here and the debugger's address mapping (tooling §3). Both are now served by
+**DWARF emitted from IR positions**, which cranelift consumes directly — and because panics do
+not use host unwinding (§7.3), the trace `revealStackTrace` reveals (R113) is produced by a
+**shadow stack or frame walk** rather than by an unwinder. The Luna → host-source → native double
+hop collapses to **one** hop, Luna → native, which is a real simplification of the mapping; it is
+also new work, and §11 prices it.
 
 ### 1.8 Assemble and build
 
-The emitted Go modules are assembled into a Go program: the **deterministic module-init order**
-(modules spec §2) is emitted as an explicit ordered init sequence (not left to Go's package-init
-order, §7.4), the **builtin runtime** is included, and **only the opted-in `std` modules** that
-the program actually references are linked (tree-shaken, modules spec §10). The **bundled** Go
-toolchain (§0.1, R233) — pinned and shipped inside `luna`, never the host's — then compiles and
-links the program to a binary, and the emitted program's single static `go.mod` carries that same
-pinned version as its language floor. Linking of the native code is the Go toolchain's job;
-the compiler's job is to emit a correct, self-contained Go program with the right init order and
-the right std subset.
+The emitted CLIF is assembled into one program: the **deterministic module-init order** (modules
+spec §2) is emitted as an explicit ordered init sequence (§7.4), the **builtin runtime** is
+included, and **only the opted-in `std` modules** that the program actually references are linked
+(tree-shaken, modules spec §10). Cranelift compiles each function to machine code and the object
+is linked to a binary. The compiler's job is to emit correct, self-contained CLIF with the right
+init order and the right std subset; nothing here consults the host for a language toolchain.
 
-**One Go package per Luna module** (R191). The emitted program mirrors the module DAG as Go's
-package graph — legal by theorem, since Luna's import graph is acyclic (modules §2) and Go
-requires acyclic packages — and the toolchain is invoked **once** (`go build`), never driven
-per-package by hand: Go's own scheduler compiles packages in parallel along that graph, and its
-**build cache is per-package**, so an unchanged Luna module emits a byte-identical package and
-the native compile skips it. **Maximal incremental builds are the deciding argument**: two
-cache layers compose, neither ours to build — R149's Luna-side cache above, Go's package cache
-below — which is what keeps direct `.luna` execution fast as programs grow (§0). The flat
-alternative was rejected with its reason recorded: Go has **no file-level imports** (the
-package is the unit of import; same-package files share one namespace with no imports among
-them), so "flat" means the whole program is one compilation unit — per-package caching dies
-(any one-line change recompiles everything) and the Go compiler holds the entire program at
-once. Mechanical consequences, all emitter-level: cross-package identifiers are Capitalized
-(Go exports by casing); §7.4's explicit init sequence stands unchanged (Go's package-init
-order was bypassed either way); and the emitted program is exactly **one Go *module*** — a
-single static `go.mod`, no network, nothing external — Go "modules" being the versioning
-machinery, a different thing from packages entirely, and inert here since the program imports
-only its own packages, the runtime, and the Go standard library.
+**One compilation unit per Luna module** (R191, re-grounded). The emitted program mirrors the
+module DAG, and **incremental builds remain the deciding argument** — but there is now **one
+cache layer, not two**. R191 chose per-module units partly because a host toolchain supplied a
+free per-package cache beneath R149's Luna-side cache; owning codegen means the per-module
+artifact cache is R149's own, keyed on the module's content (incremental-compilation spec). The
+conclusion is unchanged and the mechanism is simpler: an unchanged Luna module's object is
+reused, a changed one is recompiled alone, and nothing recompiles a program because one line
+moved. The flat alternative stays rejected for its surviving reason — one compilation unit for a
+whole program means any edit recompiles everything and the backend holds the entire program at
+once — and the *host-specific* halves of R191's reasoning retire with the host: no package-name
+capitalization, no `go.mod`, no distinction between a host language's "packages" and "modules".
+§7.4's explicit init sequence stands unchanged; it never depended on a host's init order, which
+is why it was explicit in the first place.
 
-**Cross-compilation is two environment variables** (R193): Go cross-compiles first-class —
-`GOOS`/`GOARCH` select the target, no separate toolchains, no sysroots — and it stays trivial
-**exactly as long as the emitted program is pure Go**, which it is by construction (the
-paragraph above). The fence: **cgo breaks it** — a C cross-compiler per target — and the
-future FFI surface rides cgo, so a program using FFI forfeits trivial cross-compilation; a
-recorded cost of that surface, not a surprise. **Targets are 64-bit only: `amd64` and `arm64`
-at alpha** (R193), and the honest rationale is representation and audit scope, *not* comptime
-arithmetic: `int` is spec-fixed i64 (Go emulates it correctly on 32-bit, so comptime
-portability never forces this), but the value representation assumes 8-byte words throughout
-(the three-word `lval`, 48-bit typeids, the string-inline field, §7.1), and every supported
-target widens the §6.3 determinism-audit surface. Nobody should later "fix" comptime to
-enable 32-bit targets; it would not help.
+**Cross-compilation stays cheap, by target triple** (R193, re-grounded). Cranelift selects its
+ISA backend by target triple at run time, in-process, with **no second toolchain and no sysroot**
+for a pure Luna program — the conclusion R193 recorded, under a renamed mechanism. The fence
+survives and **re-grounds from cgo onto libc**: a pure Luna program links no C library and
+cross-compiles freely, while the future FFI surface pulls in a libc and a C cross-compiler per
+target, so **a program using FFI forfeits trivial cross-compilation**. That makes the eventual
+rule **per-program rather than global** — no FFI → no libc → unconditionally static; FFI → libc
+→ dynamic — which is a better answer than a blanket promise because it is the true one. Whether
+the runtime itself can shed libc entirely is deliberately **open** (§11).
+
+**Targets are 64-bit only** (R193, reaffirmed), and the honest rationale is representation and
+audit scope, *not* comptime arithmetic: `int` is spec-fixed i64 and is emulated correctly on
+32-bit hardware, so comptime portability never forces this. What forces it is that the value
+representation assumes **8-byte words throughout** — 48-bit typeids, the string-inline field,
+the tagged payload word (§7.1) — and that every supported target widens the §6.3
+determinism-audit surface. R193's original clause cited the *three-word* `lval` here; R274
+retired the three-word layout, and the 8-byte-word assumption it was one instance of is what the
+conclusion actually rests on. Nobody should later "fix" comptime to enable 32-bit targets; it
+would not help.
 
 ---
 
@@ -455,11 +469,13 @@ set** (discovery, §1.0) unlocks everything symbol-free, and the **module DAG** 
 - **Optimize: DAG-layered parallel, on bodies.** Comptime evaluation executes imported
   functions, so a module optimizes after its dependencies' IR exists (§1.6) — analysis's layer
   structure, one requirement stronger (bodies, not signatures).
-- **Emit Go: unordered parallel, pipelined.** A module emits when its own optimization
+- **Emit CLIF: unordered parallel, pipelined.** A module emits when its own optimization
   finishes (§1.7); every cross-module fact was already resolved into the IR.
-- **The native build: the Go toolchain's own parallelism.** One `go build` over the
-  per-module packages (§1.8); Go schedules parallel package compilation along the mirrored
-  DAG and caches per package. Its scheduler is not reimplemented (R191).
+- **Codegen: unordered parallel, per function.** Cranelift compiles a function at a time from a
+  `Context` that holds no cross-function state, so codegen parallelizes at a **finer grain than
+  the module** and needs no scheduler of its own beyond a work queue — which is a modest
+  improvement on the per-package parallelism R191 was borrowing, and the reason R191's conclusion
+  survives its change of mechanism (§1.8).
 
 So the shape is **free / layered / free**: parse and codegen are embarrassingly parallel, and the
 one ordering constraint lives in analysis, where cross-module types must flow along the DAG. This
@@ -510,9 +526,9 @@ mnemonic held for eight rows and broke on the ninth, and nothing in the corpus e
 
 Discovery and import validation share `M` because a user cannot tell which of them noticed that an
 import does not resolve. There is deliberately **no prefix for lowering or emission**: §1.7
-guarantees the emitted Go compiles, so a failure there is not a user diagnostic but a compiler bug,
-and belongs to `I`. No severity axis exists either, because of the rule above — every code is an
-error.
+guarantees the emitted CLIF passes the verifier, so a failure there is not a user diagnostic but a
+compiler bug, and belongs to `I`. No severity axis exists either, because of the rule above — every
+code is an error.
 
 **Allocation is append-only.** Numbers start at `0001` (`0000` is never allocated; too much tooling
 reads zero as "no error"). A retired check's code is **retired, never reused** — search results and
@@ -562,7 +578,9 @@ they acquire codes as their specs are next revisited. lexer §11 is the worked e
 The Luna IR is a **typed, lowered tree**, not a VM bytecode and not a linear SSA instruction
 stream. It is the AST after lowering (§1.5), with all sugar removed and every node carrying full
 type and representation information. It exists to (a) hold Luna-semantic optimizations (§5), (b) be
-the thing comptime evaluates (§6), and (c) be a clean lowering target for Go emission (§7).
+the thing comptime evaluates (§6), and (c) be a clean lowering target for codegen (§7) — and,
+being a structured tree rather than a linear SSA stream, the **fork point** at which a second
+target would branch (§7).
 
 What every IR node carries and makes explicit:
 
@@ -571,7 +589,7 @@ What every IR node carries and makes explicit:
 - **A representation classification**, whether a value is an inline scalar (`int`, `double`,
   `bool`), an inline short string, or a pointer-to-managed payload (`table`, `stream`, long
   `string`, error), following the `lval` layout (value-representation §1). This lets emission
-  choose the Go representation without re-deriving it.
+  choose the machine representation without re-deriving it.
 - **Explicit dispatch sites.** Element access (`.` static-key, `[]` dynamic-key) and meta dispatch
   (`->`) are distinct node kinds (tables spec §3.2, §3.3), and protocol-member accesses carry
   their resolved protocol and, where statically known, the applied-set fact (enabling static
@@ -598,8 +616,8 @@ type set.
 
 ## 5. Optimization passes on the IR
 
-These run on the Luna IR (§1.6). Each depends on a Luna-level invariant that Go's compiler cannot
-see, which is the reason the IR must exist.
+These run on the Luna IR (§1.6). Each depends on a Luna-level invariant that a general-purpose
+backend cannot see, which is the reason the IR must exist.
 
 - **Comptime evaluation** (§6). Evaluate comptime-eligible subtrees and replace them with their
   computed constants (folded values, fully-built `const` tables). This is both an optimization and
@@ -621,9 +639,9 @@ see, which is the reason the IR must exist.
   member model has no virtual dispatch to devirtualize — protocols §2.1 — so the pass is
   resolution, not devirtualization.)
 - **Ordinary folding and dead-code elimination**, applied where Luna semantics make them sound
-  (pure expressions, unreachable arms). Go repeats much of this on the emitted code, but doing the
-  Luna-level cases here is what enables the passes above (e.g. folding a constant key so a const
-  table access can specialize).
+  (pure expressions, unreachable arms). Cranelift's own mid-end repeats much of this on the
+  emitted code, but doing the Luna-level cases here is what enables the passes above (e.g. folding
+  a constant key so a const table access can specialize).
 
 Representation selection (inline vs pointer, §7.1) is driven off the type annotations the IR
 already carries and is applied during or just before emission.
@@ -785,51 +803,64 @@ Two fences, permanent:
   evaluator, which has no bare Go map to reach for — Luna tables are insertion-ordered by spec
   (tables §2.2). The safe-by-construction stance applied to the compiler's own internals.
 
-Emission maps the optimized IR onto Go source. The mapping is direct because the language was
-designed against a Go runtime.
+## 7. Emission: the runtime mapping
 
-### 7.1 The `lval`: a three-word Go struct, with static unboxing
+Emission maps the optimized IR onto **CLIF plus calls into the Luna runtime**. The mapping is
+direct because the runtime is designed against the language rather than the reverse: every
+construct below lowers to something we own, so where the mapping is awkward the runtime is the
+thing that changes.
 
-The `lval` (value-representation §1) maps to a Go struct. Its logical form is a 16-byte
-discriminated union (a `typeid`/flags word plus a second word that is *either* an inline scalar
-*or* a pointer), but **Go's precise GC forbids the single punned word**, so the physical layout is
-**three separate 8-byte words** (24 bytes):
+**The IR is the codegen fork point** (R273), and that is a structural property worth stating
+because it is what keeps a second target cheap. The IR is a typed, lowered **tree**, not a linear
+SSA instruction stream, and control flow's ruling that Luna will **never** have `goto` (nor
+unlabeled `break`/`continue`) means every IR control construct is already structured. Native
+lowering goes IR → CLIF → cranelift; a future wasm target would lower **IR → wasm directly**, and
+because the source is structured it never faces the relooper/stackifier problem that unstructured
+IRs hit on a stack machine. A cranelift *ISA backend* for wasm is rejected for the symmetric
+reason: cranelift's backend abstraction assumes a register machine (ISLE → VCode → regalloc2 →
+machine bytes), and wasm is a stack machine with structured control flow, so three core
+assumptions are wrong at once. Forking at the IR is one emitter; forking inside cranelift is a
+rewrite of someone else's.
 
-```go
-type lval struct {
-    tagAndType uint64          // flags + string-inline field + typeid (scalar, never traced)
-    scalar     uint64          // inline payloads: int, double bits, bool, short string (never traced)
-    ptr        unsafe.Pointer  // managed payloads: *table, *string, *stream (always traced); nil for scalars
-}
-```
+### 7.1 The `lval`: a two-word value, with static unboxing
 
-The pointer and scalar payloads must be **separate fields** because Go's GC decides "trace this
-word?" from the static field type at scan time and **never reads our `typeid`** to defer that
-decision (value-representation §1.1 records the full rationale). So `ptr` is always a real pointer
-or nil (safe to trace) and `scalar` is always non-pointer bits (safe to skip); the `typeid` then
-disambiguates *within* each word (`int` vs `double` in `scalar`, `*table` vs `*stream` in `ptr`),
-which is a same-GC-class overlap Go permits. This is a settled layout, not an open task: the
-single-word 16-byte form is available only under a self-hosted GC (§11, the native alternative),
-not on Go's collector.
+The `lval` (value-representation §1) is a **16-byte discriminated union**, logically and
+physically: a `typeid`/flags word plus a payload word that is *either* an inline scalar *or* a
+pointer to a counted block. The single punned payload word is legal because **reference counting
+reads the tag at known points, where tracing read the word at arbitrary ones** (R274). A tracing
+collector must answer "is this word a pointer?" during a scan it schedules itself, with no type
+context available, which is why the earlier Go-hosted layout had to split the payload into two
+separate fields and pay 24 bytes; a reference count is adjusted only at copy and drop sites, where
+the static type is known or the `typeid` is in the adjacent word either way. The question is the
+same, asked somewhere it can be answered.
 
-The 24-byte value appears only where a value is **genuinely dynamic**; where its type is
+Two consequences recorded. **NaN-boxing and low-bit pointer tagging become available** — the
+LuaJIT/JSC classics, foreclosed under a collector that could not be taught to read the tag
+(value-representation §1.1's escape-hatch table) and now ordinary options. And the layout assumes
+**8-byte words**, which is one of the things keeping targets 64-bit (§1.8).
+
+The 16-byte value appears only where a value is **genuinely dynamic**; where its type is
 statically known, emission does **not** materialize an `lval` at all (§7.1.1).
 
 ### 7.1.1 Static unboxing
 
-The primary value-performance mechanism is **static unboxing**: wherever the IR's per-node type
-(§4) is a concrete type rather than `any`, emission produces the **raw Go representation** and no
-`lval`, an `int` becomes a Go `int64`, a `double` a `float64`, a `bool` a `bool`, a table an
-`*Table`. Arithmetic, comparisons, and calls on statically-typed values are then ordinary Go
-operations on Go primitives, with no tag checks and no three-word value.
+Static unboxing is **the** value-performance mechanism — not one of two (§11) — and the whole
+performance story rests on it: wherever the IR's per-node type (§4) is a concrete type rather than
+`any`, emission produces the **raw machine representation** and no `lval`, an `int` becoming an
+i64, a `double` an f64, a `bool` a one-byte flag, a table a pointer to its block. Arithmetic,
+comparisons, and calls on statically-typed values are then ordinary CLIF operations on machine
+types, with no tag checks and no boxed value. This is also where the accepted cost of cranelift's
+optimized output sitting below LLVM `-O2` is paid back (R273): the lever that matters is **not
+emitting** the boxed form, which is a frontend decision no backend optimizer can make, because by
+the time either sees the IR the choice is already in it.
 
 The `lval` is materialized only at **dynamic sites**: `any`-typed values, heterogeneous table
 elements (element type `any`), and union values before narrowing (`as`/`is`). Boxing (scalar into
 an `lval`) happens at the boundary where a typed value flows into an `any` slot; unboxing (`lval`
-back to a Go primitive) happens where an `any` is narrowed to a concrete type. Because the type
-system is precise (most hot code is monomorphic, not `any`), the three-word `lval` is off the hot
-path, and its byte count is not the lever that matters. This is why the physical size is accepted
-rather than optimized: the win is avoiding the `lval` on typed paths, not shrinking it.
+back to a machine type) happens where an `any` is narrowed to a concrete type. Because the type
+system is precise (most hot code is monomorphic, not `any`), the boxed `lval` is off the hot path,
+and its byte count is not the lever that matters — which is why R274 halving it to 16 bytes is a
+welcome improvement to the dynamic paths and **not** a change to this argument.
 
 The policy has a name and a boundary, ruled (R203): **type-directed boxing** — representation
 follows the **static type**, nothing else. The box boundary is **entry into a
@@ -839,19 +870,28 @@ stored into an `any` slot or passed to `fn (v: any)` boxes at that entry, greedi
 clarifications carry the ruling:
 
 - **Boxing is not allocation.** The Java instinct does not transfer: an `lval` is a *value* —
-  boxing writes two or three words in place (the `tagAndType` half a **compile-time constant**
-  at every box site), allocates nothing, and adds no indirection (scalars stay inline within
-  the box). The cost being stores, not heap objects, is why the greedy boundary box needs no
-  cleverness around it.
-- **Escape analysis as the boxing policy: rejected**, chaining §1.4.1's existing ruling ("no
-  Luna-level escape analysis is required"). The division of labor stands: **Luna does
-  type-directed representation; Go does escape** — everything emitted (unboxed locals,
-  lval-shaped union locals, capture environments) flows into the Go backend's own escape
-  analysis, which decides stack-versus-heap for free. A Luna-level escape pass would duplicate
-  downstream machinery to shave stores off a boundary that costs stores — and unlike the
-  type-directed rule, its results would be neither local nor obviously deterministic, which
-  the cache keying (build-cache §1, R149) and the evaluator/emitter agreement (§6.1) both
-  prefer not to depend on.
+  boxing writes two words in place (the `typeid`/flags half a **compile-time constant** at every
+  box site), allocates nothing, and adds no indirection (scalars stay inline within the box). The
+  cost being stores, not heap objects, is why the greedy boundary box needs no cleverness around
+  it. Under reference counting one thing is added and it is not an allocation: boxing a *managed*
+  payload into an `lval` is a count increment, boxing a scalar is still pure stores.
+- **Escape analysis as the boxing policy: still rejected, on new ground.** §1.4.1's ruling that
+  "no Luna-level escape analysis is required" was corroborated under Go hosting by a division of
+  labor — Luna did type-directed representation and the host backend did escape, deciding
+  stack-versus-heap for free. **Cranelift performs no escape analysis**, so that corroboration is
+  gone and the conclusion needs its own footing (R273). It has one, and it is better: there is no
+  longer a stack-versus-heap *question* to answer, because the language's own rules answer it
+  structurally. Unboxed locals and lval-shaped union locals are **stack slots** by construction,
+  their lifetime being the frame's. A **capture environment is a deep-`const` snapshot** (functions
+  §2.1) that can outlive the frame whenever the function value does, so it is a counted heap block
+  unconditionally — no analysis could make it otherwise, and under R274 its release is
+  deterministic rather than deferred to a collector. What an escape pass *would* buy is R274's
+  reserved **count-elision** mitigation (eliding scope-local increment/decrement pairs that
+  provably do not escape), and that is an optimization held in reserve, not a requirement: the
+  rejection here is of escape analysis as the **representation policy**, which it remains.
+  Representation stays type-directed, which keeps it local and obviously deterministic — properties
+  the cache keying (build-cache §1, R149) and the evaluator/emitter agreement (§6.1) both depend
+  on, and which an escape-directed policy would have cost either way.
 - **Introspection never forces a box the type system didn't already force** — the worry that
   reflection breaks unboxing is dissolved as a theorem: `@x` on a statically-typed binding
   folds to a *constant* typeid (type knowledge is compile-time), and the only introspection
@@ -865,14 +905,15 @@ clarifications carry the ruling:
 
 **Debug builds disable static unboxing** (and the other representation-destroying optimizations,
 constraint elision, comptime folding), so that **every Luna value is a real, findable `lval`** in
-the frame and matches the exported `typeinfo` the debugger reads (tooling spec §5). The emitted Go
-is likewise built unoptimized in debug mode, so Go's DWARF faithfully maps Go to native. Debug
-builds trade this performance for a frame that exactly matches the Luna source; release builds unbox
-freely.
+the frame and matches the exported `typeinfo` the debugger reads (tooling spec §5). Cranelift is
+likewise run with optimization off in debug mode, and the **DWARF we emit from IR positions**
+(§1.7) describes Luna directly rather than describing an intermediate source that then needs its
+own mapping. Debug builds trade performance for a frame that exactly matches the Luna source;
+release builds unbox freely.
 
 ### 7.2 The `typetable`
 
-The `typetable` (value-representation §4) is emitted as **static Go data**: a global array of
+The `typetable` (value-representation §4) is emitted as **static read-only data**: a global array of
 `typeinfo` values built at compile time, holding nullability, attributes, error ancestry with the
 preorder `enter`/`size` interval numbering (value-representation §4.2), and protocol metadata.
 Because the type universe is closed at compile time (value-representation §4.1), this table is
@@ -884,45 +925,51 @@ table folded at link time, their relation being a DAG the interval numbering can
 
 ### 7.3 Control, errors, and cleanup
 
-- **Green threads to goroutines.** Luna's green threads map to goroutines; the enforced-copying
-  discipline (value-representation, functions specs) is realized by the IR inserting copies at task
-  boundaries, so tasks share no mutable state. (The concurrency model is **complete** —
-  R115–R119, R142: cancellation, channels, the timeout family — and the runtime obligations it
-  places here are the per-task state the defer lowering already enumerates: the cancellation
-  flag, the promise, the defer list, the shield bit, §7.3.)
-- **Error model.** Luna panics (errors §9) map to Go panic/recover: a panic propagates ambiently
-  and `try` recovers it at the boundary, converting it to a value. Errorable results (`!`,
-  value-representation §3.1) need **no special calling convention**: an errorable value is just an
-  `lval` whose **`typeid`** is a concrete error subtype — there is **no error flag**
-  (value-representation §2.1: error-ness is derived, `currentType <: error`, the O(1) interval
-  test of §4.2, never a stored bit that could disagree with the id). Errors are lvals like every
-  other value, so an errorable return is returned as an ordinary `lval`, and `try` is that
-  subtype test. There is no tagged tuple, interface, or side channel; the representation is the
-  same `lval` (logically 16 bytes, hosted as 24 — value-representation §1.1) used everywhere.
-- **`defer` to scoped cleanup — implementable, two lowerings, ruled (R148).** Luna's `defer` is
-  **block-scoped** (defer spec §1), whereas Go's is function-scoped, so it cannot map one-to-one
-  onto Go `defer` *at function granularity* — but the differences end there: registration-on-reach
-  with by-value operand capture (defer spec §4) is exactly Go's argument-evaluation rule, LIFO
-  matches, and panic-in-defer supersession with remaining-defers-run (defer spec §6) is Go's own
-  behavior. Two sound lowerings:
+- **Green threads on our own scheduler.** Luna's green threads run on a scheduler that is part of
+  the Luna runtime (R273); the enforced-copying discipline (value-representation, functions specs)
+  is realized by the IR inserting copies at task boundaries, so tasks share no mutable state. (The
+  concurrency model is **complete** — R115–R119, R142: cancellation, channels, the timeout family
+  — and the runtime obligations it places here are the per-task state the defer lowering already
+  enumerates: the cancellation flag, the promise, the defer list, the shield bit.) Owning the
+  scheduler is what makes R149's determinism argument ours to keep rather than ours to inherit,
+  and it is also why concurrency §8's rejection of per-task heaps is now a consequence rather than
+  a limitation (R274: reference counting is per-object, so there is no global heap phase to
+  partition).
+- **Error model, and panics do not use host unwinding** (R273). Luna panics (errors §9) propagate
+  ambiently, and `try` recovers them at the boundary, converting one to a value — but the
+  mechanism is **explicit propagation that we emit**, not a host unwinder. A panic sets a
+  per-task panic slot and takes the function's failure edge; emission inserts the check on return
+  edges that can observe one, which is why the cost lands on calls that can panic rather than on
+  every frame. The decision is recorded with its reason: unwinding through cranelift frames is its
+  own substantial burden, and a future wasm target would need entirely separate machinery for it,
+  so **one mechanism serves both targets** instead of two mechanisms serving one each. It also
+  means the stack trace `revealStackTrace` reveals (R113) comes from a shadow stack or frame walk
+  rather than from an unwinder, which §1.7 records.
 
-  1. **Blocks become functions**: each defer-carrying block wraps in an immediately-invoked Go
-     func holding real Go `defer`s — block exit is function exit, and Go's machinery delivers
-     every §3/§4/§6 property natively; `return`/`break`/`continue` crossing the wrapper use the
-     classic control-signal return the emitter switches on. Simple to verify; costs a closure
-     per defer-carrying block.
-  2. **The zero-cost hybrid (the target)**: on normal exit edges, *no runtime machinery* — the
-     pending-defer set at each edge is statically known modulo conditionals, so emission inlines
-     guarded cleanup calls (a registered-flag per conditional defer, the destructor-flag
-     lowering). Panic paths use a **per-task defer list with block-depth markers**, drained at
-     recovery sites — and the constraint that decides *where* is `catch (p: panic)` (errors §8):
-     panics are catchable mid-stack, so defers between the throw and an intervening catch must
-     run **before** the catch body. Every catch lowers to a Go `recover` boundary anyway (above),
-     so its handler **drains the list down to the catch's depth marker** first; the
-     goroutine-entry trampoline — which already exists, because a task panic must resolve its
-     promise (concurrency §4.1) — drains the remainder. Same trampoline, one added drain.
+  Errorable results (`!`, value-representation §3.1) need **no special calling convention**: an
+  errorable value is just an `lval` whose **`typeid`** is a concrete error subtype — there is
+  **no error flag** (value-representation §2.1: error-ness is derived, `currentType <: error`, the
+  O(1) interval test of §4.2, never a stored bit that could disagree with the id). Errors are
+  lvals like every other value, so an errorable return is returned as an ordinary `lval`, and
+  `try` is that subtype test. There is no tagged tuple, interface, or side channel; the
+  representation is the same **16-byte** `lval` (value-representation §1) used everywhere.
+- **`defer` to scoped cleanup — one lowering, ruled (R148).** Luna's `defer` is **block-scoped**
+  (defer spec §1), and because the runtime is ours there is no host `defer` granularity to
+  reconcile it with: R233's wrap-each-block-in-a-function lowering existed only to borrow a host's
+  function-scoped machinery and **retires with it** (R273). The zero-cost hybrid — always the
+  target — is the lowering:
 
-  **Goroutine composition is free by construction**: the defer list is per-task state beside the
+  On normal exit edges, *no runtime machinery* — the pending-defer set at each edge is statically
+  known modulo conditionals, so emission inlines guarded cleanup calls (a registered-flag per
+  conditional defer, the destructor-flag lowering). Failure paths use a **per-task defer list
+  with block-depth markers**, drained at recovery sites — and the constraint that decides *where*
+  is `catch (p: panic)` (errors §8): panics are catchable mid-stack, so defers between the throw
+  and an intervening catch must run **before** the catch body. Each catch is a propagation
+  boundary the emitter already materializes (above), so its handler **drains the list down to the
+  catch's depth marker** first; the task-entry trampoline — which already exists, because a task
+  panic must resolve its promise (concurrency §4.1) — drains the remainder.
+
+  **Task composition is free by construction**: the defer list is per-task state beside the
   cancellation flag and promise; scope-bounding means defers never outlive their task and
   const-snapshot capture means they never reference another task's frame. Cancellation is
   delivered as a panic-class unwind at suspension points (concurrency §6.1, R115), so defers run
@@ -933,6 +980,10 @@ table folded at link time, their relation being a DAG the interval numbering can
   bounded-waiting contract) runs its defers when it eventually reaches a suspension point and
   unwinds — consistent, not special.
 
+  Because the propagation is explicit rather than an unwinder's, this lowering is **target-neutral**:
+  the same emitted structure works on cranelift and on a future wasm backend, where a host
+  unwinder would not exist to borrow.
+
   One carve-out, discovered by the generator lowering (R208): the per-*task* defer list
   assumes frames that do not outlive their activation, and a **generator frame suspends** —
   its pending defers must survive across pulls (and a stream handoff to another task). So a
@@ -941,10 +992,11 @@ table folded at link time, their relation being a DAG the interval numbering can
 
 ### 7.4 Module initialization
 
-Module init order is **deterministic** (modules spec §2) and is **not** left to Go's package-init
-ordering (which does not match Luna's DAG-derived order). The compiler emits an explicit,
+Module init order is **deterministic** (modules spec §2): the compiler emits an explicit,
 topologically-ordered init sequence that runs each module's top-level initialization exactly once,
-in dependency order, so a module's imports are initialized before it.
+in dependency order, so a module's imports are initialized before it. This was always explicit
+rather than delegated — under Go hosting it had to bypass that toolchain's package-init order,
+and now there is nothing to bypass — which is why §1.8's change of backend leaves it untouched.
 
 ### 7.5 Builtins, std, and capabilities
 
@@ -957,27 +1009,28 @@ in dependency order, so a module's imports are initialized before it.
   compile-time: the type system checks that only `use`-ing functions reach them, and the comptime
   sandbox that comptime reaches none. The backend emits no runtime capability representation beyond
   what threading a reference requires.
-- **The exact numeric types map onto `math/big`** (R163; decimal spec, rational spec). The
-  internal bignum both types share is **`big.Int`** — arbitrary-precision, sign-and-magnitude,
-  pure Go and platform-deterministic, which is what keeps comptime folds and the cache keying
-  (build-cache §1, R149) sound. **`rational` is backed by `big.Rat` nearly wholesale**: its
-  always-normalized invariant (gcd-reduced, denominator positive, sign on numerator) is
-  verbatim rational §1's canonical form, its `SetString` accepts the same text forms
-  `parseRational` does, and `RatString` matches the no-`/1` display rule. **`decimal` has no
-  Go counterpart** (`big.Float` is arbitrary-precision *binary* — a semantic mismatch, never
-  used): it is a thin runtime struct `{unscaled: big.Int, scale: int32}` with `div` and the
-  `roundingMode` conversions implemented over `big.Int` quotient/remainder — the
-  well-trodden shape of Go's dominant third-party decimal. Three divergences, all
-  wrapper-level, none semantic: a zero-denominator `Rat` panics in Go where
-  `parseRational("1/0")` must be a Luna *error* (one validation before `SetString`);
-  `Rat.FloatString` rounds half-away-from-zero only, so the `roundingMode` enum
-  (`.{halfEven}` default) is implemented over quotient/remainder primitives instead; and
-  `math/big`'s mutable receiver API is emitter plumbing — Luna-level value immutability is
-  preserved because emitted code controls every access, and the mutability becomes an
-  allocation-reuse optimization where the emitter proves a value unshared. **`complex` is
-  Go's native `complex128`, boxed** (R164; complex spec §1): the arithmetic, including
-  IEEE-per-component division, is the Go compiler's own, with no wrapper divergences —
-  the cheapest tower member to deliver.
+- **The exact numeric types rest on a pure-Rust bignum** (R163; decimal spec, rational spec).
+  The requirement is the one that mattered under the previous backend and is unchanged: the shared
+  internal bignum must be **arbitrary-precision, sign-and-magnitude, and
+  platform-deterministic**, because comptime folds and the cache keying (build-cache §1, R149)
+  are only sound if the same expression folds to the same bits on every host. What changes is that
+  determinism is no longer free: it must be **chosen**, by requiring a pure-Rust implementation
+  rather than a binding to a C bignum whose build and tuning vary by platform. This is the same
+  requirement R278 imposes on transcendentals and for the same reason; the two should move
+  together. **`rational`** is a bignum rational in its always-normalized form (gcd-reduced,
+  denominator positive, sign on numerator) — verbatim rational §1's canonical form — with the
+  text forms `parseRational` accepts and the no-`/1` display rule. **`decimal` has no off-the-shelf
+  counterpart** and remains ours: a runtime struct `{unscaled: bignum, scale: i32}` with `div` and
+  the `roundingMode` conversions implemented over quotient/remainder, which is the shape every
+  serious decimal library converges on. Two obligations survive the change of library, because
+  they were never properties of the old one: a zero denominator must surface as a Luna **error**
+  rather than a host panic (`parseRational("1/0")`, one validation at the boundary), and the
+  `roundingMode` enum (`.{halfEven}` default) is implemented over quotient/remainder primitives
+  rather than inherited from whatever rounding the library's formatter happens to offer.
+  **`complex` is `complex128`, boxed** (R164; complex spec §1) — and here the pivot costs
+  something concrete: Rust has no primitive complex type, so the IEEE-per-component arithmetic
+  that was the host compiler's own is now ours or a crate's. The *representation* is unchanged and
+  the semantics are unchanged; the cheapest tower member to deliver became merely cheap.
 
 ---
 
@@ -995,6 +1048,15 @@ Two determinism guarantees run through the pipeline and must be preserved by emi
 Parallelism (§2) must not perturb either: parallel analysis and emission may interleave freely,
 but the *emitted* init order and comptime results are fixed by the DAG and the step budget, not by
 scheduling.
+
+A third guarantee was previously inherited and is now **ours to hold** (R273): **codegen itself
+must be deterministic**, the same CLIF producing the same machine bytes on every run and every
+host. R149's content-addressed cache depends on it — a key over the inputs is only sound if the
+output is a function of the inputs — and where a borrowed toolchain supplied this as a property of
+someone else's release engineering, it is now a requirement on our own: no iteration over
+hash-ordered collections anywhere a decision reaches the emitted bytes, and no address- or
+time-dependent choices in codegen. It is the same discipline §6.3's second permanent fence imposes
+on the evaluator, applied one phase later, and it is testable the same way: compile twice, compare.
 
 ---
 
@@ -1039,32 +1101,48 @@ form today; opaque versioned binaries are the portable form later. Neither expos
 
 ## 11. Resolved and open
 
-**Resolved: the `lval` under Go's precise GC (§7.1).** The value is a **three-word (24-byte) Go
-struct** with the scalar payload and the pointer payload in **separate fields** (one never traced,
-one always traced), because Go's precise GC resolves tracing from static field layout and never
-reads the `typeid` (value-representation §1.1). The single-word 16-byte union is not achievable on
-Go's collector; it is available only under the **native-runtime alternative** below. Value
-performance comes from **static unboxing** (§7.1.1), not from shrinking the struct.
+**Resolved: the native runtime, chosen (R273).** The alternative this section recorded as an
+escape hatch — generating native code with a self-owned collector instead of hosting on another
+language — **is the committed design**. Codegen is cranelift, memory is atomic reference counting
+(R274), and the scheduler, the allocator, and the build cache are ours. The 16-byte single-word
+`lval` arrives with it (§7.1), since the constraint that forbade it was a tracing collector's and
+reference counting reads the tag only where the tag can be read. The previously-recorded cost is
+the actual bill and it is itemized in R273's dependency ledger: the collector, the scheduler, the
+build cache, the source-to-native mapping, a pure-Rust bignum and libm, and a resolver — each of
+which the old host supplied for free.
 
-**The native-runtime alternative (not chosen).** Generating native code (via LLVM or C) instead of
-Go, with a self-owned garbage collector (for example MMTk, or a bespoke collector), would allow the
-16-byte single-word tagged value (the GC could be taught to read the `typeid`) and remove the
-precise-GC constraint. It is not chosen because it discards the reasons Go was targeted, its GC and
-its goroutine scheduler (green threads), turning both into work the project would own. The Go-hosted
-path with a 24-byte `lval` and static unboxing is the committed design; this alternative is recorded
-only as the escape hatch if the value representation ever becomes a decisive bottleneck.
+**LLVM, rejected, recorded** (R273). Two grounds. Two optimizing backends drift semantically and
+have disjoint bug surfaces, so one is not a second opinion on the other, it is a second thing to
+debug — and the second opinion Luna actually wanted is supplied instead by the IR interpreter
+(§6.1, R278) and by `cranelift-interpreter` as a differential partner. And cranelift's **fast
+baseline compilation** is what preserves the scripting commitment: `luna someProgram` must feel
+like running a script, which an optimizing-backend-shaped compile time does not. The accepted cost
+is that cranelift's optimized output sits below LLVM `-O2`, which is the right trade for a language
+whose performance story rests on static unboxing (§7.1.1) rather than on backend optimization.
 
 Open:
 
-- **Block-scoped `defer` lowering (§7.3).** The concrete emission for block-scoped, panic-composing
-  LIFO cleanup on top of Go's function-scoped `defer`, including the interaction with recover on
-  the panic path.
-- **Green-thread mapping and copying (§7.3).** How enforced-copying at task boundaries is realized
-  in emitted Go, and how cancellation unwinds and runs deferred cleanup, pending the concurrency
-  model.
 - **Static-unboxing boundaries (§7.1.1).** The precise rules for where boxing and unboxing occur
   (the `any` boundary, table-element access, union narrowing), and how to minimize box/unbox churn
-  across those boundaries, pending implementation measurement.
+  across those boundaries, pending implementation measurement. **This is now the whole performance
+  story**, not one open item among three: the two items beside it were artifacts of hosting on
+  another language and retired with the host (`defer` lowering, which no longer has a host
+  `defer` granularity to reconcile with — §7.3 states the one lowering; and green-thread mapping,
+  which is no longer a mapping, since the scheduler is ours). Its weight goes up accordingly.
+- **libc and static linking (§1.8).** Deliberately deferred, with the option set named. The
+  question decouples into three artifacts and only one has a stake: the `luna` **compiler binary**
+  is an ordinary Rust program (glibc for distro packages, musl for the portable tarball — zero
+  architectural commitment), the wasm playground (R278) is libc-free by definition, and only the
+  **runtime linked into every compiled program** matters — and that is our code, not Rust std's.
+  The target end is **no libc**, which was the previous host's own position and which this pivot's
+  ledger already pays most of: we own the scheduler, so thread creation and parking are ours; we
+  own the allocator; R278 rules a pure-Rust libm; and panics do not use host unwinding (§7.3), so
+  the runtime takes `panic=abort`. That leaves **startup, syscalls, and DNS** — two of which have
+  mature off-the-shelf crates. Ship glibc-dynamic now; the move costs no language change, and the
+  eventual rule is expected to be the per-program one §1.8 states.
+- **Wasm (§7).** Deferred and scoped as demo-and-teaching — the browser playground (R278) — never
+  an application target. Two consequences defer with it, recorded rather than decided: wasm32's
+  4-byte pointers versus `memory64`, and the second `lval` layout either choice implies.
 
 (Open questions specific to the build cache, canonical interface serialization and eviction tuning,
 are in the incremental-compilation spec.)

@@ -3,7 +3,7 @@
 The `string` type itself: immutability and what it means for bindings, the units
 doctrine, the operator surface, the builder's place, and interpolation with its escape
 table. The function catalogue is **string-api** (its own document, R227); the internal
-layout (inline vs. descriptor, borrowed slices, UTF-8 validity) is
+layout (inline vs. the string block, copying slices, UTF-8 validity) is
 **string-representation**.
 
 ---

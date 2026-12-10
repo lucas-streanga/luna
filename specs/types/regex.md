@@ -133,10 +133,11 @@ be swapped without any language-surface change. Two engines exist, selected by t
 
 ### 5.1 The default engine: linear-time, safe
 
-Without `b`, a regex uses a **linear-time automaton engine** (currently Go's `regexp`, which
-is an RE2-family engine; the specific library is an implementation note, the *guarantee* is
-the spec). It provides two guarantees that together make it safe even for patterns built
-from untrusted input:
+Without `b`, a regex uses a **linear-time automaton engine** (an RE2-family Thompson-NFA
+engine — the Rust `regex` crate; the specific library is an implementation note, the
+*guarantee* is the spec, and R273 changed the library without touching the guarantee because
+both candidates were of the same lineage). It provides two guarantees that together make it
+safe even for patterns built from untrusted input:
 
 - **Matching is O(n) in the input**, for **any** pattern. There is no catastrophic
   backtracking, because the engine does not backtrack. A malicious pattern cannot cause a
@@ -216,8 +217,9 @@ What a named group does to a **match result** is the string API's half (string-a
 R217): the match table carries both key spaces — positional groups under int keys, named
 groups under **both** their number and their name — so `m['year']` is the access path and
 no accessor function exists or is needed. Two deferrals ride elsewhere: a
-**`captureNames(r: regex): list`** introspection function (Go's `SubexpNames` surfaced —
-useful for generic code, deferred until need), and **named backreferences** (`\k<name>`),
+**`captureNames(r: regex): list`** introspection function (the engine already knows the group
+names; surfacing them is useful for generic code, deferred until need), and **named
+backreferences** (`\k<name>`),
 which are backtracking-only and ride the `b` engine's own deferral (§9).
 
 ---

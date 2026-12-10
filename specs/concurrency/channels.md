@@ -93,8 +93,10 @@ const send = fn (tx: sink, v: any): undefined => {};
 ```
 
 - **The sent value crosses by the spawn taxonomy** (concurrency §2.1), unchanged:
-  copyables are **eagerly deep-copied** in (the non-atomic-refcount argument, concurrency
-  §2, forces eagerness here exactly as at spawn), `const` shares, streams and builders
+  copyables are **eagerly deep-copied** in (the **data-race** argument, concurrency §2.1,
+  forces eagerness here exactly as at spawn: a live mutable value must never be reachable
+  from two tasks, and the count being atomic does nothing to make one safe to share),
+  `const` shares, streams and builders
   **transfer** (taken behind them), promises are **forbidden** (confined, R117). "Gone,
   poof" is the semantic content: an in-flight value is owned by the runtime alone — no
   peeking, no retraction, no shared view.

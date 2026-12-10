@@ -12,7 +12,7 @@ let result = await p;            // park until done; result MOVED out
 
 - **`await p` parks the current task** until `p`'s task completes, then yields the
   task's result. Parking is a scheduler operation, not an OS block: the carrier thread runs
-  other tasks meanwhile (the Go runtime underneath).
+  other tasks meanwhile (Luna's own scheduler, compiler §7.3).
 - **No function coloring.** Any function may `await`; there is no `async` marker, no split
   between sync and async call worlds, and no viral signature rewriting. Awaiting is just a
   call that may park, exactly like a blocking read on `stdin` (std.io). This is the green-
@@ -57,8 +57,10 @@ and the timeout family, concurrency §5.1.
 ## 2. Never awaited
 
 A promise that is never awaited is legal: the task runs to completion regardless (spawn is
-not lazy), its result is dropped when the promise is collected by the GC, and a thrown
-*declarable* error in a never-awaited task is **elevated to a panic** at task exit, an error
+not lazy), its result is **released with the promise itself** — deterministically, when the
+scope holding the promise exits, since destruction is prompt under reference counting (R274)
+rather than deferred to a collector — and a thrown *declarable* error in a never-awaited task is
+**elevated to a panic** at task exit, an error
 nobody can ever handle must not vanish silently (the same no-silent-drop instinct as
 `_ =`, errors §8.1). Fire-and-forget is therefore spelled honestly: spawn a function whose
 type is not errorable, or `_ = spawn f()` acknowledges the promise while the elevation rule
@@ -75,10 +77,12 @@ operation; catchable but re-delivered (observe, never stop); unwinding through `
 which run **uncancelled** so cleanup and compensation complete (std.io §4's
 `defer close(fd)` works unchanged). Preemptive cancellation — killing a task at an
 arbitrary instruction, the async-exceptions trap Java deprecated with `Thread.stop` — does
-not exist and is **extremely unlikely** ever to (R120: foreclosed by the Go backend, which
-cannot kill a goroutine, and disfavored by the model regardless; only a backend change
-could reopen it); the suspension-point design slots into machinery that already
-exists (panic origination rules, defer unwinding, the io-errors §4 note on `EINTR`).
+not exist and is **extremely unlikely** ever to (R120, reaffirmed by R273: a killed task cannot
+run its defers, so killing is incompatible with structured lifetime and with deterministic
+destruction — the model forecloses it, where previously the backend did too, and owning the
+scheduler removed the mechanical obstacle without touching the real one); the suspension-point
+design slots into machinery that already exists (panic origination rules, defer unwinding, the
+io-errors §4 note on `EINTR`).
 
 The user-facing surface **landed as the timeout family** (R142, concurrency §5.1) —
 and there is **still no `cancel(p)` primitive**, deliberately: `timeout` owns a scope

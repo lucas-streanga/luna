@@ -36,6 +36,15 @@ rule: where a byte sum appears, ask what claim it was supporting and write *that
 Each ruling resolves one question. Write them in order: later ones use earlier vocabulary, and
 R276 cites R274's acyclicity claim by number.
 
+**Decimal sub-numbers (`R274.1`–`R274.5`) are new to the log and adopted deliberately.** `CHANGES.md`
+has no precedent for them — it uses flat numbers, with "Amendment A" where a ruling needed a named
+part. They are taken here because R274's five pieces are genuinely **one decision about memory**
+(splitting them into R275–R279 would misrepresent that and renumber the rest of the session), and
+because R276's fixpoint-termination argument has to cite the acyclicity theorem *precisely* rather
+than cite "R274" and leave a reader to find which half. The numbering is internal bookkeeping for
+tracking decisions, not a published artifact, so the cost of the new form is low; R274's entry should
+still say in one line that it is introducing it.
+
 ---
 
 ## R273 — The backend is Rust and cranelift; Go is retired
@@ -86,6 +95,7 @@ R276 cites R274's acyclicity claim by number.
   | `regexp` (linear-time automaton, regex §6) | the Rust `regex` crate — same Thompson-NFA lineage and the same linear-time guarantee, so this is a substitution rather than a rewrite |
   | `time/tzdata` (embedded tzdb, datetime §4) | a bundled tzdb crate; the "bundled with the runtime" promise is the commitment, the source is not |
   | `complex128` arithmetic | Rust has no primitive complex; the boxed representation stays but its arithmetic is ours or a crate's |
+  | **`math/big` (`big.Int`, `big.Rat`), which R163/R164 rest on** — pure Go and therefore platform-deterministic *for free*, which is what made comptime folds and R149's cache keying sound over `decimal` and `rational` | a **pure-Rust** bignum, required rather than merely chosen: a binding to a C bignum would reintroduce per-platform build and tuning variation into exactly the arithmetic comptime folds. Same requirement as R278's libm and for the same reason, so the two move together. `decimal` was already ours (`{unscaled, scale}` over the bigint) and stays ours; `rational`'s normalized form and `parseRational`'s zero-denominator-is-an-error obligation are language rules and survive the library change |
   | `math` (pure Go, bit-identical) | a pure-Rust `libm` (R278, where the determinism argument lives) |
   | EINTR restart / would-block parking (io-errors §3) | ours, with the scheduler |
   | the unclosed-handle GC backstop (io §5) | **deleted and replaced by something better** — RC makes handle release deterministic (R276), so the backstop becomes a guarantee |
@@ -148,7 +158,13 @@ R276 cites R274's acyclicity claim by number.
   every `match` in existence. Fold in a pre-existing defect while there: platform §2 claims the
   GOARCH vocabulary but platform §1's example writes `'x86-64'` and `'arm64'`, which is neither
   GOARCH (`amd64`) nor Rust (`x86_64`). Pick the spellings the table actually ships and make the two
-  sections agree.
+  sections agree. **A third site, and it is a claim rather than a spelling**: platform §4 settles
+  `isValidPath` "for the sole current target (`linux-x86-64`, compiler §0)", which compiler §0's own
+  "targets **`linux-x86-64` only, for now**" supplies — and R273 makes the target set two, so the
+  singular framing goes false in both files at once. §4's substance survives (the linux rule is
+  still the linux branch; "other targets add branches when they land" was already written for this);
+  what changes is that there is now a second ruled target, and the §1 example's `arch` comment is
+  the place a reader learns both.
 - **`cranelift-interpreter` is adopted as a differential partner**, not as an execution engine: its
   own positioning is "a separate and machine-independent definition of the execution semantics of
   Cranelift's IR, useful primarily as a comparison point against Cranelift's backends," and it is
@@ -163,11 +179,14 @@ single-binary claim now means a Rust binary with cranelift linked in). R170's la
 (its escape-hatch table survives as recorded history — every route around Go's precise GC, each
 rejected for a checkable reason). R149 (determinism basis restated). R192 (retired; see R278 for
 its replacement). R138 (vocabulary re-grounded, above). compiler §11's "native-runtime alternative
-(not chosen)" — now chosen. compiler §10's self-hosting reasoning — deprioritized by decision, so
-the oracle's role as "the only surviving independent implementation" is no longer the argument for
-keeping it (R278 supplies the replacement argument).
+(not chosen)" — now chosen. compiler **§6.1**'s self-hosting reasoning — deprioritized by
+decision, so the oracle's role as "the only surviving independent implementation" is no longer the
+argument for keeping it (R278 supplies the replacement argument). *(An earlier draft of this plan
+cited §10 for that reasoning; §10 is the no-exposed-IR rule and is backend-neutral. All three
+self-hosting sentences are in §6.1, which is R278's section — so this amendment lands in session 3,
+not session 1.)*
 
-**Four rulings whose stated ground the pivot removes.** These are the ruling's most important
+**Seven rulings whose stated ground the pivot removes.** These are the ruling's most important
 work, because each is a closed question that reopens *silently* if the sweep only fixes prose. In
 every case the decision is **reaffirmed on the surviving ground**, and the ruling must say so
 explicitly rather than leaving the Go sentence deleted and the conclusion unsupported.
@@ -185,6 +204,36 @@ explicitly rather than leaving the Go sentence deleted and the conclusion unsupp
   entirely. **Reaffirmed on a new ground**, and RC supplies it: there is no global heap phase to
   partition in the first place — reference counting is already per-object and thread-local except
   at the atomic increment, so partitioning has nothing left to buy. Rewrite, do not delete.
+- **Escape analysis as the boxing policy** (compiler §7.1.1, chaining §1.4.1's "no Luna-level
+  escape analysis is required") rests on a division of labor — "**Luna does type-directed
+  representation; Go does escape**", the host backend deciding stack-versus-heap for free.
+  **Cranelift performs no escape analysis**, so that corroboration is gone. **Reaffirmed on a new
+  and better ground**: there is no longer a stack-versus-heap *question*, because the language's
+  own rules answer it. Unboxed and lval-shaped locals are stack slots by construction; a capture
+  environment is a deep-`const` snapshot (functions §2.1) that can outlive its frame, so it is a
+  counted heap block unconditionally and no analysis could make it otherwise. What an escape pass
+  *would* buy is R274's reserved count-elision mitigation — an optimization, not a requirement —
+  so what stays rejected is escape analysis as the **representation policy**. This one was in no
+  earlier draft of this list and is the fifth member of the class; it sits inside the section R273
+  rewrites entirely, so it cannot be deferred.
+- **The generator lowering's forced move** (streams-internals §2.1, R208). The flattened
+  dispatch loop was chosen because the textbook Duff-style emission is "**illegal in Go
+  source**: `goto` may not jump into a block." CLIF has no such restriction — it is an unnested
+  set of basic blocks — so the constraint is **gone**. **Reaffirmed on target neutrality**: a
+  future wasm target is a *structured* control-flow machine that forbids exactly what Go source
+  forbade, so direct resume branching would work on cranelift and need rebuilding for wasm,
+  while the dispatch loop lowers identically to both. Same one-mechanism-serves-both-targets
+  shape as panics and `defer`. This also supplies the **honest caveat to R273's claim** that a
+  structured IR spares a wasm emitter the relooper problem: generator lowering is the one place
+  the language is structured but the lowering is not, and flattening here is what keeps that
+  claim true. Found in session 1; in no earlier draft of this list.
+- **The task-per-generator rejection** (streams-internals §3, R207). Four grounds; R273 removes
+  the *mechanical* half of two. Ground 1 ("Go cannot kill it") becomes **"we will not"** — R120
+  forecloses killing on the merits, so the objection moves from *cannot* to *must not*, which is
+  stronger. Ground 4 (no co-scheduling primitive) becomes "possible now, and still buys
+  nothing." Ground 3 is worth an explicit **unaffected** note: making the *count* atomic (R274)
+  did not make the interiors thread-safe, so a hidden concurrent reader is exactly as unsound
+  as it was. Ground 2 (cost) stands.
 - **R159 — an unused local binding is a compile error** (variables §4.1), and the unused-import
   rule (modules §7). Both rest on "compiler §1.7 rules that a Go compile failure is always a
   compiler bug, and Go rejects unused imports." The *mechanical* half dissolves: cranelift has no
@@ -219,9 +268,19 @@ in order.
   where Go-specific, **§1.7** (the no-ICE contract **and the `//line` source-mapping mechanism**,
   above), **§1.8** (R193's two halves, above; the one-Go-module paragraph; the target vocabulary),
   §7 **entirely**, §11 (two items retired, one retained, and the "Resolved: the `lval` under Go's
-  precise GC" entry belongs to R274). **While in §7: it has no `## 7` heading** — §6.3 runs
-  straight into `### 7.1` with §7's intro prose orphaned above it. A pre-existing structural
-  defect; fix it while rewriting the section, and check `index.md`'s row for the file.
+  precise GC" entry belongs to R274). Also **§8**, which needs one addition rather than a fix:
+  codegen determinism was inherited from a borrowed toolchain's release engineering and is now a
+  requirement on ours, which is what R149's content-addressed cache actually rests on. **Two
+  pre-existing structural defects to fix while in the file**, both found by reading it rather than
+  grepping it: §7 **has no `## 7` heading** (§6.3 runs straight into `### 7.1` with §7's intro
+  prose orphaned above it), and **lines 1–5 are a stray earlier draft of §3.1's
+  every-prefix-is-its-stage's-initial paragraph, stranded above the `# Compiler implementation`
+  H1** — the real paragraph is at §3.1 and is better worded, so the stray is a delete, not a
+  merge. Check `index.md`'s row for the file afterward.
+  **Deliberately left stale for one session**: §6/§6.1/§6.2/§6.3 are R278's, so between session 1
+  and session 3 this file says the evaluator calls Go's `math` while §1.7 emits CLIF. That is a
+  known, bounded inconsistency the sequencing buys; R278 closes it. Do not half-fix it in session
+  1 — restating §6.1's four grounds is R278's whole job.
 - `build/tooling.md` — including §3's **two** `//line` dependencies (the debugger's address
   mapping *and* panic traces, which the spec names together) and "unoptimized at both Luna and Go
   levels"; `build/incremental-compilation-build-cache.md`; `build/lexer.md`.
@@ -241,8 +300,12 @@ without these is the partial application this process exists to prevent.
   `concurrency/concurrency.md` (×2), `internals/internal-representation-of-streams.md`,
   `expressions/defer.md`; §7.5 → `internals/internal-representation-of-functions.md` (×2),
   `types/complex.md`, `types/numeric-tower.md`; §11 → `concurrency/concurrency.md`.
-- `std/introspection.md`, `types/type.md`, and `types/complex.md` appear in **no other sweep list**
-  in this plan.
+- **The reference is written two ways, and one grep finds half of them.** Six sites spell it
+  `compiler §7.x` and six spell it `compiler spec §7.x` — so `grep 'compiler §7'` returns 6 of 12
+  and looks complete. Grep `§7` and filter, or grep both spellings. This is check 1 one level down:
+  a term can be a hypothesis too.
+- `std/introspection.md` and `types/type.md` appear in **no other sweep list** in this plan.
+  (`types/complex.md` does — group (c) below, for its own Go name.)
 
 *(c) Light — a Go name in a claim that stays true once renamed.* `types/functions.md` (the 24-byte
 sentence — R274's, but it lives here and in no other file R274 lists), `types/complex.md`,
@@ -269,11 +332,16 @@ Go-style-`select` discussion (R142 — a comparison to Go's language feature, tw
 and mentions no backend (and which the pivot makes worth re-reading, not changing: the host
 language has a borrow checker, the implemented language still must not).
 
-Also innocent, and worth naming because the *other* grep axis catches them: a `collector` sweep
-hits `types/stream-api.md` and `types/iterable-functions.md` (×3), where "collector" means a
-**stream collector** (`collect`, the retired `values` spelling) and has nothing to do with memory.
-State this group in the ruling. An unlisted innocent reference is how the next sweep creates a
-defect while fixing one.
+Also innocent, and worth naming because the *other* grep axes catch them. A `collector` sweep hits
+`types/stream-api.md` and `types/iterable-functions.md` (×3), where "collector" means a **stream
+collector** (`collect`, the retired `values` spelling) and has nothing to do with memory — and
+`concurrency/await.md` §1, where "the collector inherits the failure it was waiting on" means the
+task collecting *results*. A `borrow` sweep (run for R274.2) hits three more: `types/stream.md` §4's
+"`lines(fd)` borrows it", which is **handle** ownership and not a string slice — in the same file
+and two hundred lines above a site R274.2 does change, so this is the one most likely to be
+mis-swept; `types/enum.md`'s "borrows `match`'s per-field rules"; and `bindings/wildcard.md`'s
+"borrows assignment syntax". State this group in the ruling. An unlisted innocent reference is how
+the next sweep creates a defect while fixing one.
 
 ---
 
@@ -603,6 +671,41 @@ before the edit, not after.
   and neither is decided now; the point is that R274.2 and R274.5 together *move* two §11 entries
   whose stated grounds they remove.
 
+- **R274.6, the calling convention: arguments borrow, returns transfer.** Decided in session 1,
+  and in no earlier draft of this plan — a tracing collector made argument and result ownership
+  a non-question, and removing it from `functions-internals` §4 exposed that nothing in the
+  corpus answered it. Three rules plus one obligation:
+  1. **Argument transport borrows.** Calls are synchronous, so every reference the caller holds
+     outlives the call; neither the call site nor the uniform entry adjusts a count to move
+     arguments *in*, and the boxed positional array is the caller's to own and release.
+  2. **A parameter is counted when the callee writes, stores, or returns it**; otherwise the
+     binding is a borrow. The write case is the load-bearing one and an **unqualified "arguments
+     borrow" is unsound without it** — variables §5 makes a non-`&` parameter mutable with value
+     semantics supplied by copy-on-write, and COW's split decision reads the count
+     (tables-internals §3), so an uncounted written parameter would leave the count
+     under-reporting live references and the callee would write **in place**, mutating the
+     caller's value. (An earlier form of this decision said only "arguments borrow"; the hole
+     was found while applying it, which is check 5 earning itself — the spec's own
+     pass-by-value sentence was the counterexample.)
+  3. **Returns transfer.** Borrowing a result is unavailable: the callee's frame is gone.
+  - **The obligation**: a function returning one of its parameters **must increment it**, since
+     it is handing out a reference it held only for the call's duration. Omitting it is an
+     *undercount* — a use-after-free, not a leak — and it reads like a missing optimization,
+     which is why it needs writing down.
+  - Being per-literal, the **uniform entry knows which of its own parameters need the
+    increment**, so the dynamic path costs no more than the static one: no descriptor bit, no
+    runtime test. And none of this is user-visible — "borrow" is about count traffic, never
+    about mutability.
+- **"Trampoline" is retired as a term; the two call entries are `native` and `uniform`.** The
+  word named a mechanism this thing does not have (a trampoline is a thin stub that *jumps*),
+  while the entry does substantial work — binding, defaults, named resolution, boxing. "Uniform"
+  names the defining property instead: its signature is identical for every function in the
+  program, which is exactly what makes an unknown callee callable. `dynEntry` → `uniformEntry`;
+  4 sites in `functions-internals` plus one `index.md` row. `functions-internals` §4 gains a
+  **§4.0 motivating the split** (why one typed entry cannot serve a call through an `fn`-typed
+  slot). **Still open, one word**: `compiler.md` §7.3 uses "trampoline" for an unrelated thing —
+  the wrapper around a task body that resolves its promise and drains defers — and that one is
+  genuinely a wrapper, so "task-entry wrapper" would fit if it is ever worth the edit.
 - **Two corrections folded in.** First, `&` is a pointer to the **binding slot** for every type,
   not just scalars, because a COW split through a reference must repoint the caller's binding: a
   callee holding only the storage pointer physically cannot publish the fresh block back to the
@@ -662,7 +765,24 @@ value-representation §1 "stable object" phrase wraps after "already names a", a
 - compiler §7.1 ("The `lval`: a three-word Go struct") and §11's "**Resolved: the `lval` under Go's
   precise GC**" entry, which R273's section list covers but this target list must name, since the
   16-byte claim is what changes.
-- concurrency §2: "copy-on-write refcounting is **non-atomic** (value-representation §6.1)".
+- concurrency §2: "copy-on-write refcounting is **non-atomic** (value-representation §6.1)". And
+  **§2.3**, which no earlier list named: the taken mark needs "**no atomic**… the same discipline
+  that lets the eager copy **skip atomic refcounting** (§2)". The mark's write-once-then-read-only
+  argument stands on its own and is untouched; the clause that leans on non-atomic counts for
+  corroboration is the half that goes.
+- **channels §4**, in no earlier list and the same re-ground-don't-delete shape: the sent value
+  crosses "by the spawn taxonomy (concurrency §2.1), unchanged: copyables are **eagerly
+  deep-copied** in (**the non-atomic-refcount argument**, concurrency §2, forces eagerness here
+  exactly as at spawn)". Eagerness survives — it is the data-race guarantee, per the taxonomy
+  bullet above — but the thing named as *forcing* it is exactly what R274 retires. The `const`
+  shares / streams transfer / promises forbidden clauses in the same bullet are untouched.
+- **await §2**, likewise unlisted: a never-awaited promise's "result is dropped when the promise is
+  **collected by the GC**". Under RC the drop is deterministic — the result is released with the
+  promise binding — and R275 then supplies the precise timing (phase 3 of scope exit, the join
+  having happened in phase 1). Write the minimal true replacement here in session 1 and let R275
+  refine it with the phase cross-reference in session 2; do **not** leave "GC" standing through a
+  session on the theory that session 2 will reach it. The error-elevation rule in the same sentence
+  is untouched.
 - **Do not** delete value-representation §1.1's *recovery* where it is cited for homogeneous
   pointer-free storage (tables-internals §1.2 and §1.3's third bullet cite it that way, not as the
   theorem). Re-ground it: under RC the argument becomes stronger and simpler — a pointer-free block
@@ -697,10 +817,15 @@ value-representation §1 "stable object" phrase wraps after "already names a", a
 - `internals/internal-representation-of-functions.md` — including §3's stale `use`-capture
   exception.
 - `internals/internal-representation-of-streams.md`.
-- `concurrency/concurrency.md` §2 **and §7** — §2's non-atomic citation, and §7's three refcount
-  sentences in the guarantees section (reassigned from R273, per the grep targets above). §3, §8
-  and the intro belong to R273, §3.1/§6/§6.1 to R275. Four different rulings touch this file in two
-  sessions, so **do it in one pass per session** and reconcile, rather than four drive-by edits.
+- `concurrency/concurrency.md` §2, **§2.3** and **§7** — §2's non-atomic citation, §2.3's
+  skip-atomic-refcounting corroboration, and §7's three refcount sentences in the guarantees section
+  (reassigned from R273, per the grep targets above). §3, §8 and the intro belong to R273,
+  §3.1/§6/§6.1 to R275. Four different rulings touch this file in two sessions, so **do it in one
+  pass per session** and reconcile, rather than four drive-by edits.
+- `concurrency/channels.md` §4 and `concurrency/await.md` §2 — both per the grep targets above, and
+  both unlisted until the `non-atomic`/`GC` axes were run against the file list rather than the
+  reverse. `channels.md` is also R275's (§5) and R277's (§3, §5, §6), and `await.md` is also
+  R273's (§1, §4): same one-pass-per-session rule as `concurrency.md`.
 - `types/tables.md`; `bindings/variables.md` §5.1; `types/functions.md` §1 (the 24-byte sentence).
 - `types/stringBuilder.md` §5 — R274.5's exception. The `build()`-is-O(1)-under-COW guarantee and
   R99's `take()` retirement that rests on it both stand; what the sweep adds is that the guarantee
@@ -829,7 +954,12 @@ exists"; stream §4/§6 on abandonment; `secret.md`; the remaining half of compi
 severity sentence, the report requirement); `concurrency/concurrency.md` §6 (phase cross-reference).
 Two additions:
 
-- **`expressions/defer.md`'s preamble is where `defer` states its own motive**, and R274 removes it:
+- **`expressions/defer.md`'s preamble belongs to R274, not R276 — done in session 1.** This entry
+  was filed under R276 because R276's sweep touches the file, but the *invalidation* is R274's and
+  the replacement motive needs nothing from R276, so leaving it would have left a false claim
+  standing for a session for no reason. All three GC sites were swept together in pass 1: the
+  preamble, §7's "unlike GC finalization," and §7's "needs nothing (the GC handles it)." The
+  record of what was wrong and what replaced it, for the ruling's prose:
   "because garbage collection is non-deterministic (value-representation §6): the GC eventually…".
   Under RC, destruction *is* deterministic, so the opening sentence of the spec that this ruling
   most depends on argues for something that no longer holds. The replacement motive is good and
@@ -1116,15 +1246,23 @@ as a differential oracle and deleted once the Rust frontend passes the same corp
 
 Three sessions, each ending in a reviewable diff:
 
-1. **R273 + R274** (including R274.1 through R274.5). The large sweeps, and they share most of their
-   files (`compiler.md`, the five `internals/` specs, `index.md`). Now also carries, via R274.2 and
-   R274.5, `types/string-api.md`, `types/string.md`, `types/stringBuilder.md`, and
-   `types/stream.md` §4; and tables-internals has grown from §3 alone to the whole file. So this
-   session is **materially bigger than the original estimate**, and `types/string-api.md` is a long
-   file of per-function complexity claims. If it needs splitting, the clean seam is **the string
-   work (R274.2 + R274.5) as its own pass after R274's table work** — both depend on the borrowed
-   tier and the descriptor already being gone from
-   `internals/internal-representation-of-strings.md` §2, and neither touches the table sweep.
+1. **R273 + R274** (including R274.1 through R274.5), **split into two passes — table work first,
+   then string work.** The session is the large sweeps, and they share most of their files
+   (`compiler.md`, the five `internals/` specs, `index.md`). It also carries, via R274.2 and R274.5,
+   `types/string-api.md`, `types/string.md`, `types/stringBuilder.md`, and `types/stream.md` §4;
+   tables-internals has grown from §3 alone to the whole file; and `types/string-api.md` is a long
+   file of per-function complexity claims. That is **materially bigger than the original estimate**,
+   so the split is decided rather than contingent:
+   - **Pass 1 — R273 and R274's table and value work.** `index.md`, `compiler.md`, `tooling.md`,
+     the four non-string `internals/` specs, tables-internals entire, the concurrency and
+     cross-reference repairs, groups (c) and (d).
+   - **Pass 2 — the string work (R274.2 + R274.5).** `internals/internal-representation-of-strings.md`
+     §1/§2/§3/§6/§7/§9/§10/§11.1, `types/string-api.md`, `types/string.md`,
+     `types/stringBuilder.md` §5, `types/stream.md` §4.
+   The seam is clean because pass 2 depends on the borrowed tier and the separate descriptor already
+   being gone from strings-internals §2, and nothing in it touches the table sweep. Both passes land
+   in one R273/R274 entry in `CHANGES.md`; the split is how the work is done, not how it is
+   recorded.
 2. **R275 + R276 + R277.** `concurrency.md`, `channels.md`, `stream.md`, `defer.md`, `errors.md`
    interlock, so they want one pass.
 3. **R278**, plus the CLAUDE.md revision and the implementation-doc header pass.
@@ -1138,10 +1276,14 @@ session rather than per ruling:
 
 1. **Grep the term, not the file list.** The original R273 sweep named 11 files; the corpus has 33
    mentioning Go. A file list is a hypothesis; the grep is the fact.
-2. **Grep more than one term.** The Go-name grep and the `collector`/`garbage`/`GC` grep return
-   *different* sets: `types/int.md`, `expressions/defer.md` §4, and `types/stream-api.md` appear
-   only in the second, and the last of those is an innocent (a stream collector). One axis is not a
-   sweep.
+2. **Grep more than one term, and run each axis against the file list rather than the reverse.** The
+   Go-name grep and the `collector`/`garbage`/`GC` grep return *different* sets: `types/int.md`,
+   `expressions/defer.md` §4, and `types/stream-api.md` appear only in the second, and the last of
+   those is an innocent (a stream collector). One axis is not a sweep. The later review found three
+   more sites this way — `concurrency.md` §2.3 and `channels.md` §4 on the `non-atomic` axis,
+   `await.md` §2 on the `GC` axis — all three in files the plan already listed, under sections it
+   did not. A listed file is not a swept file, and `grep -l` is what hides that: grep with line
+   numbers and read every hit, including the ones in files you think you have already accounted for.
 3. **Sort the hits into change / re-ground / leave.** The dangerous class is the middle one — a
    ruling whose stated ground the pivot removes but whose conclusion stands (R120, R159, R193,
    per-task heaps, R169's string heap, tables-internals §2's map lesson). Deleting the Go sentence

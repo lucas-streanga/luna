@@ -102,35 +102,41 @@ must provide for it.
 
 ## 5. The debugger
 
-The debugger is the hardest tool, because a Luna program is compiled to **Go**, then to native
-code, so there is an **extra layer**: the debugging stack is Luna source over generated Go over
-native machine code, a **two-hop** mapping where most languages have one. Exporting the Luna IR /
-`typeinfo` is *necessary but not sufficient*: it solves the *value-semantics* half, but not the
-*position* half.
+The debugger is the hardest tool, but **one hop easier than it used to be** (R273). While Luna was
+compiled to another language's source, the debugging stack was Luna source over generated source
+over native machine code — a **two-hop** mapping where most languages have one. Owning codegen
+collapses it: the stack is Luna source over native machine code, and the mapping is **ours to
+emit** rather than ours to chain. Exporting the Luna IR / `typeinfo` is still *necessary but not
+sufficient*: it solves the *value-semantics* half, not the *position* half.
 
 - **Value reconstruction (solved by exported `typeinfo`/IR).** At a breakpoint, the debugger reads
-  the live `lval`s (their Go structs) from the frame and interprets them with **Luna** semantics
-  using exported `typeinfo`: the `typeid` gives the type, redaction is applied (a `secret` shows
-  redacted, secret spec), the payload is decoded. So debug binaries **export the `typeinfo` and IR**
-  needed to interpret raw values as Luna values.
-- **Position mapping (the two-hop problem).** A breakpoint on Luna line 40 must reach a native
-  address through both hops: **Luna to Go** via the emitted `//line` directives (compiler spec
-  §1.7), and **Go to native** via Go's own DWARF debug info (inherited from the Go toolchain). The
-  `//line` directives are therefore load-bearing for debugging, not only for panic stack traces:
-  they are the Luna-to-Go bridge the debugger chains with Go's DWARF to place breakpoints and
-  unwind Luna frames.
-- **Debug builds are unoptimized, in both Luna and Go.** Optimizations destroy the mapping: static
-  unboxing (compiler spec §7.1.1) turns a Luna `int` into a raw Go primitive with no `lval` to
-  read, constraint elision removes checks, comptime folding removes computation, so an optimized
-  frame does not match the Luna source or the exported IR. Therefore a **debug build disables
-  representation-destroying optimizations at both levels**: Luna-level (no static unboxing, no
-  elision, no folding, so every Luna value is a real, findable `lval`) and Go-level (emit Go built
-  without optimization/inlining, so Go's DWARF is faithful). Debug builds trade speed for a frame
-  that exactly matches the Luna source and the exported `typeinfo`.
+  the live `lval`s from the frame and interprets them with **Luna** semantics using exported
+  `typeinfo`: the `typeid` gives the type, redaction is applied (a `secret` shows redacted, secret
+  spec), the payload is decoded. So debug binaries **export the `typeinfo` and IR** needed to
+  interpret raw values as Luna values.
+- **Position mapping, now one hop.** A breakpoint on Luna line 40 reaches a native address through
+  **DWARF emitted from IR positions** (compiler spec §1.7), which describes Luna directly. This
+  replaces a mechanism that was doing two jobs for free: the host's line directives previously
+  bridged Luna to generated source, and that bridge was load-bearing for **both** the debugger's
+  address mapping and panic stack traces. Both now rest on the DWARF we emit — so it is
+  load-bearing in exactly the same way, and a single mechanism owes both duties. One related
+  consequence worth knowing here: because panics do not use host unwinding (compiler §7.3), the
+  **Luna** stack trace comes from a shadow stack or frame walk rather than from an unwinder, so the
+  debugger's frame unwinding and the runtime's trace are two mechanisms over the same frame layout,
+  not one borrowed from the other.
+- **Debug builds are unoptimized, at the Luna level and in codegen.** Optimizations destroy the
+  mapping: static unboxing (compiler spec §7.1.1) turns a Luna `int` into a raw machine value with
+  no `lval` to read, constraint elision removes checks, comptime folding removes computation, so an
+  optimized frame does not match the Luna source or the exported IR. Therefore a **debug build
+  disables representation-destroying optimizations at both levels**: Luna-level (no static
+  unboxing, no elision, no folding, so every Luna value is a real, findable `lval`) and codegen
+  (cranelift run with optimization off, so the emitted DWARF is faithful). Debug builds trade speed
+  for a frame that exactly matches the Luna source and the exported `typeinfo`.
 
-Because of the two-hop mapping and the unoptimized-build requirement, the debugger is the most
-expensive tool and reasonably the **last** built (formatter and LSP first). Its detailed design (the
-wire protocol, breakpoint and stepping semantics, value inspection UI) is specified later.
+The one-hop mapping and the unoptimized-build requirement still make the debugger the most
+expensive tool, and reasonably the **last** built (formatter and LSP first) — though its cost fell
+with the second hop. Its detailed design (the wire protocol, breakpoint and stepping semantics,
+value inspection UI) is specified later.
 
 ---
 
@@ -141,8 +147,8 @@ wire protocol, breakpoint and stepping semantics, value inspection UI) is specif
 - The compiler is a **library of reusable passes** (§1).
 - The parser produces a **lossless CST** with trivia (§2).
 - The frontend is **error-tolerant**, producing partial results; only the batch driver aborts (§3).
-- Debug builds are **unoptimized at both Luna and Go levels**, and `//line` discipline is
-  maintained (§5).
+- Debug builds are **unoptimized at the Luna level and in codegen**, and the IR carries source
+  positions all the way to DWARF (§5).
 
 **Later (deferrable, does not require frontend rework):**
 

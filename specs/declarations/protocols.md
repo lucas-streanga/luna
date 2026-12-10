@@ -516,6 +516,14 @@ is resolved dynamically (§3.2). No fact silently upgrades into a static assumpt
 soundness of the unchecked dynamic form rests on monotonicity (§4.3): application only
 adds, so no `@P` promise can be broken by someone else's later apply.
 
+**The mechanism behind that last clause is copy-on-write, and it is worth naming.** A dynamic
+apply is an ordinary mutation and therefore requires a `var` and a reference —
+`&tab.applyDynamic(p)` — so if the table's storage is shared, the write **splits it first**
+(table-representation §3, §4): the applier gets a fresh block, carrying a copy of the proto
+state, and every other holder keeps the block they had. "Someone else's later apply" cannot
+reach your value because after their write it is not the same storage. Monotonicity is what
+makes the *rule* sound; the split is what makes it true of a value you are holding.
+
 **Removal (§4.6) repays its debt with checks rather than absence.** Two standing facts
 make every promise local. Tables are copy-on-write values (tables §4), so no third party
 ever holds *your* table: `let q = t as @person` is a value copy that a later `unapply` on

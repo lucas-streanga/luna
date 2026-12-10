@@ -29,6 +29,16 @@ myTable = [0, 1, 2, 3, 4];        // array / list style
 Empty tables are always written `[]`. Elements are given as `value` (implicit
 incrementing integer keys) or `key => value`.
 
+**Record style is available, but protocols are the record mechanism and tables are the
+collection mechanism** — and the representation is what makes that a fact rather than
+stylistic advice (R274, table-representation §4). A protocol member costs **its declared
+width**: a scalar member is one unboxed machine word, in the table's own block. The same fact
+held as a table entry costs a key `lval` beside a value `lval`, plus the index that finds it.
+So `['name' => 'Lucas']` is the right shape for data whose keys are *data* — read from JSON,
+built from input, iterated over — and an applied protocol is the right shape for a fixed set
+of named fields known at compile time. Both are tables; the one with declared members is
+several times denser, and nothing about the choice changes the type.
+
 ### 1.1 Capacity: at most 2³¹ − 1 entries (R195)
 
 A table holds at most **`INT32_MAX` (2,147,483,647) entries** — a stated **guarantee**, not
@@ -37,13 +47,13 @@ an implementation accident. Three precisions:
 - **The cap is on entry count, never key magnitude.** Keys remain full `int64` values:
   `[5_000_000_000 => x]` is one entry and entirely legal. (For a *list*, whose keys are
   exactly `0..n-1`, the largest index is consequently also bounded by the cap.)
-- **It is one cap, not per key space**: the runtime's string- and int-key indexes point into
-  a single shared entries array (table-representation §1), so the mix of key types never
+- **It is one cap, not per key space**: the runtime's string- and int-key indexes address a
+  single shared pair of columns (table-representation §1), so the mix of key types never
   changes the limit.
 - **Insertion past the cap panics with `outOfMemory`**: the structure cannot allocate
-  another slot, which is resource-exhaustion-shaped (errors §9's arm); at ~40+ bytes per
-  entry the cap sits at ≥85 GB for one table anyway, and anything at that scale is a
-  database's or a stream's job.
+  another slot, which is resource-exhaustion-shaped (errors §9's arm). At any realistic
+  per-entry size the cap sits in the tens of gigabytes for a single table, and anything at
+  that scale is a database's or a stream's job.
 
 The guarantee is deliberately contractual in both directions: programs may rely on the limit
 being this and no smaller, and the runtime may rely on it being this and no larger — which is
@@ -468,8 +478,11 @@ A table built at runtime (a config loaded at startup, a lookup table computed fr
 memoization cache filled once then read-only) is not `const` (its contents are not known at compile
 time), so the compiler must treat it as mutable and cannot apply the optimizations that permanent
 immutability would allow: a stable cached hash, interning so equal values share one representation,
-eliding the copy-on-write refcount for a value that will never be written, and caching the shape to
-skip existence checks. A future `toImmutable()`-style operation would let such a table opt into that
+and caching the shape to skip existence checks. (One optimization that used to be on this list has
+changed status rather than value: the copy-on-write discriminator and the lifetime count are now
+**one count** under reference counting, table-representation §3, so a never-written value can no
+longer elide the count — only an **immortal** one can, and a runtime-built table is by definition
+not immortal.) A future `toImmutable()`-style operation would let such a table opt into that
 regime.
 
 The design constraints for that future feature, so it is added correctly, are:

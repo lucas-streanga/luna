@@ -397,9 +397,9 @@ fixes the variant while allowing payload mutation; `const` freezes everything.
 
 An enum needs no new runtime construct. The **`lval` is already a tagged union** (a `typeid`
 discriminant plus payload words, value-representation §1), which is exactly an enum's shape (a
-tag plus a payload), so an enum value **is** an ordinary `lval`. This matters because the host
-runtime (Go) has no discriminated-union type; the language does not need one, because the value
-representation it already defines is the tagged union, and enums are one use of it.
+tag plus a payload), so an enum value **is** an ordinary `lval`. This matters because the
+runtime defines no separate discriminated-union construct and needs none: the value
+representation it already has *is* the tagged union, and enums are one use of it.
 
 - **The variant is a refinement `typeid`.** Each `(enum, variant)` pair is its own `typeid`, a
   **subtype of the enum type**: `shape.circle <: shape`, `shape.square <: shape`, and so on. So
@@ -421,10 +421,12 @@ representation it already defines is the tagged union, and enums are one use of 
   host `switch`; `match!` emits a `default` that panics, and a non-exhaustive `match` yields the
   `| undefined` result.
 - **Recursive enums need nothing extra.** A recursive payload (`node: ['left' => tree, 'right'
-  => tree]`) is a table holding `lval`s that are themselves enum values, ordinary heap pointers,
-  traced by the garbage collector like any other managed payload. So a tree of enums is a tree
-  of heap `lval`s, and recursion falls out of "payloads are tables, tables hold `lval`s,
-  `lval`s can be enums" (§2.2).
+  => tree]`) is a table holding `lval`s that are themselves enum values, ordinary counted heap
+  payloads like any other (value-representation §6). So a tree of enums is a tree of heap
+  `lval`s, and recursion falls out of "payloads are tables, tables hold `lval`s, `lval`s can be
+  enums" (§2.2). A recursive *type* is not a recursive *value*: an enum tree is built
+  bottom-up out of values that already exist, so it is acyclic like every other value graph
+  (R274.1) and reference counting frees it without a cycle collector.
 
 So the whole enum feature lowers onto machinery that already exists: the `lval` tagged union for
 the value, refinement `typeid`s (the error-subtype mechanism) for the variant, and a host

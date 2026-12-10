@@ -8688,6 +8688,715 @@ ternary.
 
 ---
 
+**R273 — the backend is Rust and cranelift; Go is retired.** The compiler is written in
+**Rust** and code generation is **cranelift**, linked in as a library: the Luna IR lowers to
+CLIF and cranelift emits machine code. Targets are **`linux-x86-64` and `linux-arm64`**, 64-bit
+only, with `linux-x86-64` the reference target the platform-relative surfaces are written
+against. Nothing is hosted on another language any more — the collector, the scheduler, the
+allocator, and the build cache are all ours.
+
+**The claim this ruling makes is the spec/implementation separation, not "no semantics change."**
+The stronger and truer statement is that a change of this size reached **no syntax and no
+grammar at all** — `tooling/` is lexical and untouched, every Luna block in the corpus still
+parses unchanged — and semantics moved only where lifetime became observable. The exhaustive
+list of those places: the `&` slot-pointer correction (R274, and a pre-existing defect), the
+string cost model (R274.2), the `previous` field and `secret` zeroization (R276), and the
+channel drain rule (R277). A handful of blocks changed their stated complexity; none changed
+their meaning. That separation is what made the sweep prose work rather than language work.
+
+**LLVM rejected, on two grounds neither of which is peak performance.** Two optimizing backends
+drift semantically and have disjoint bug surfaces, so one is not a second opinion on the other,
+it is a second thing to debug — and the second opinion Luna actually wanted is supplied instead
+by the IR interpreter (compiler §6.1) and by `cranelift-interpreter` as a differential partner.
+And cranelift's **fast baseline compilation** is what preserves the scripting commitment that
+`index.md` previously credited to Go: `luna someProgram` has to feel like running a script. The
+accepted cost — optimized output below LLVM `-O2` — is the right trade for a language whose
+performance story rests on **not emitting boxed values** (compiler §7.1.1) rather than on
+backend optimization.
+
+**Wasm is deferred and scoped as demo-and-teaching** (the browser playground, R278), never an
+application target, and its two consequences defer with it, recorded rather than decided:
+wasm32's 4-byte pointers versus `memory64`, and the second `lval` layout either implies. What
+makes that deferral cheap is that **the IR is the codegen fork point**: it is a typed, lowered
+*tree*, and control flow's ruling that Luna will never have `goto` means every IR construct is
+already structured, so a wasm emitter would lower IR → wasm directly and never face the
+relooper problem. A cranelift *ISA backend* for wasm is rejected symmetrically — cranelift's
+backend abstraction assumes a register machine, wasm is a stack machine with structured control
+flow, so three core assumptions are wrong at once.
+
+**Panics and `defer` lower to explicit propagation, not host unwinding, on every target.** A
+panic sets a per-task slot and takes the function's failure edge; emission inserts the check on
+return edges that can observe one. Unwinding through cranelift frames is its own burden and wasm
+would need separate machinery, so one mechanism serves both. Two consequences: the stack trace
+`revealStackTrace` reveals (R113) comes from a shadow stack or frame walk rather than an
+unwinder, and **R233's wrap-each-block-in-a-function `defer` lowering retires** — it existed
+only to borrow a host's function-scoped machinery, so the zero-cost hybrid is now the single
+lowering.
+
+**The no-ICE contract is restated against a different oracle, and the new one is stronger.**
+"A Go compile failure is always a compiler bug" becomes "**a CLIF verifier rejection is always a
+compiler bug**" — same contract, and better, because the verifier is a library call in our own
+process: the check runs in-process and on demand, enableable in debug builds, in the test suite,
+and on every fuzz case, where a host compiler's accept/reject was a subprocess away.
+
+**The dependency ledger — this ruling's real cost accounting.** Go supplied working parts for
+free that are now ours to source or write, and each line needed an answer at landing or an
+explicit deferral:
+
+| Go gave us | now |
+|-|-|
+| GC | reference counting (R274) |
+| the goroutine scheduler | ours |
+| the build cache | ours, and now **one layer instead of two** |
+| `regexp` (linear-time automaton, regex §6) | the Rust `regex` crate — same Thompson-NFA lineage, same linear-time guarantee, so a substitution rather than a rewrite |
+| `math/big` (`big.Int`, `big.Rat`), which R163/R164 rest on | a **pure-Rust** bignum, required rather than merely chosen: a C binding would reintroduce per-platform variation into exactly the arithmetic comptime folds. `decimal` was already ours and stays ours |
+| `time/tzdata` (embedded tzdb, datetime §4) | a bundled tzdb crate; the *bundling* is the commitment, the source is not |
+| `complex128` arithmetic | Rust has no primitive complex, so the boxed representation stays and its arithmetic is ours or a crate's — the cheapest tower member to deliver became merely cheap |
+| `math` (pure Go, bit-identical) | a pure-Rust `libm` (R278, where the determinism argument lives) |
+| EINTR restart / would-block parking (io-errors §3) | ours, with the scheduler |
+| the unclosed-handle GC backstop (io §5) | **replaced by something better** — RC makes handle release determinate, and R276 turns the backstop into a guarantee |
+| PCG-64 (random §2) | unaffected: pinned algorithm, and R140 already declared the backend free |
+| **`//line` directives**, free and doing **two** jobs — compiler §1.7's panic mapping and tooling §3's debugger mapping | ours: **DWARF emitted from IR positions**, plus a shadow-stack symbolizer. The Luna→Go→native double hop collapses to **one**, a real simplification; it is still new work, and §11 prices it |
+| **no libc at all** on Linux — pure Go makes raw syscalls and links no C library, so it is static *by construction* | **deferred, with the option set named** (below) |
+| **DNS**: `getaddrinfo` via cgo, the one thing that forced Go off its own no-libc position | a pure-Rust resolver, or a libc dependency. `net.md` half-decided this already: `dnsError` is specified as "not an errno; the resolver's own failure class" |
+| codegen determinism | **ours to hold** (compiler §8): R149's content-addressed cache is only sound if the output is a function of the inputs, and where a borrowed toolchain supplied this as someone else's release engineering it is now a requirement on us |
+
+**libc and static linking: deferred, with the option set named and the target end stated** — and
+`index.md`'s claim was **wrong about Go before it was wrong about us**, which is why the sweep
+scopes it rather than restating or quietly dropping it. "No dynamic dependence on libc or the Go
+runtime (**both statically linked**)" is wrong twice over: pure Go statically links no libc, it
+links *none*, and on darwin libSystem is forced always. The question also **decouples into three
+artifacts and only one has a stake**: the `luna` binary is an ordinary Rust program, the wasm
+playground is libc-free by definition, and only the **runtime linked into compiled programs**
+matters — and that is our code, not Rust std's. The target end is **no libc**, which this
+pivot's ledger already pays most of (scheduler, allocator, libm, `panic=abort`), leaving
+**startup, syscalls, and DNS** — two with off-the-shelf crates. Ship glibc-dynamic; the eventual
+rule is expected to be **per-program**, which is compiler §1.8's existing cgo fence re-grounded
+onto libc: no FFI → no libc → unconditionally static; FFI → libc → dynamic.
+
+**Seven rulings whose stated ground the pivot removes, each reaffirmed on the surviving
+ground.** This is the ruling's most important work, because a closed question reopens *silently*
+if the sweep only fixes prose — deleting the Go sentence and leaving the conclusion unsupported
+is the defect. In every case the decision stands and the spec now says why:
+
+- **R120, no task kill.** await §4 and concurrency §7 both foreclosed it because "the Go backend
+  cannot kill a goroutine, and the model disfavors it regardless; **only a backend change**"
+  would reopen it. This *is* that backend change, and owning the scheduler means we could now
+  implement it. **Reaffirmed on the second ground alone**, which was always the real one: a
+  killed task cannot run its defers, so killing is incompatible with structured lifetime and
+  with deterministic destruction. The pivot does not weaken R120, it turns a limitation into a
+  **consequence** — strictly better standing.
+- **Per-task heap partitioning** (concurrency §8) was rejected because "the Go garbage collector
+  is global and does not partition the heap per task." Owning the collector removes that ground
+  entirely. **Reaffirmed on a new one**: reference counting is per-object and has no collection
+  cycle, so **there is no global heap phase to partition** and partitioning has nothing left to
+  buy. Rewritten, not deleted.
+- **R159, unused bindings and unused imports** rested on "compiler §1.7 rules that a Go compile
+  failure is always a compiler bug, and Go rejects unused imports." Cranelift has no opinion on
+  unused anything, so the rule is no longer forced by the host. **Reaffirmed on the merits**,
+  which variables §4.1 already stated first and in its own voice — dead bindings are bugs or
+  noise — with the Go alignment demoted from cause to corroboration. Both boundary cases
+  (unused *parameters* are not an error) are untouched.
+- **R193, 64-bit-only targets and cheap cross-compilation.** The 64-bit rationale cited "the
+  three-word `lval`," which R274 retires; **reaffirmed on the surviving half** — 8-byte words
+  throughout, plus every target widening the §6.3 determinism-audit surface. Deleting the dead
+  clause and leaving the conclusion hanging is exactly the defect this list guards against. The
+  cross-compilation claim ("two environment variables") is a Go property and goes; cranelift
+  cross-compiles by target triple with no sysroot for pure Luna, so the conclusion survives
+  under a renamed mechanism, and the FFI fence attached to it re-grounds onto libc.
+- **Escape analysis as the boxing policy** (compiler §7.1.1, chaining §1.4.1) rested on a
+  division of labor: "Luna does type-directed representation; **Go does escape**." Cranelift
+  performs no escape analysis, so that corroboration is gone. **Reaffirmed on better ground**:
+  there is no stack-versus-heap *question* left, because the language's own rules answer it.
+  Unboxed and lval-shaped locals are stack slots by construction; a capture environment is a
+  deep-`const` snapshot that can outlive its frame, so it is a counted heap block
+  unconditionally and no analysis could make it otherwise. What an escape pass *would* buy is
+  R274's reserved count-elision mitigation — an optimization, not a requirement.
+- **The generator lowering's forced move** (streams-internals §2.1, R208) chose the flattened
+  dispatch loop because the textbook Duff-style emission is "**illegal in Go source**: `goto`
+  may not jump into a block." CLIF is an unnested set of basic blocks, so that restriction is
+  gone and direct resume branching is trivial. **Reaffirmed on target neutrality**: wasm is a
+  *structured* machine that forbids exactly what Go source forbade, so direct branching would
+  work on cranelift and need rebuilding for wasm, while the dispatch loop lowers identically to
+  both. This also supplies the honest caveat to the fork-point claim above — generator lowering
+  is the one place the *language* is structured and the *lowering* is not, and flattening here
+  is what keeps that claim true.
+- **The task-per-generator rejection** (streams-internals §3, R207) had four grounds, two
+  mechanically Go's. Ground 1, "Go cannot kill it," becomes **"we will not"** by R120 — the
+  objection moves from *cannot* to *must not*, which is stronger. Ground 4, no co-scheduling
+  primitive, becomes "possible now, and still buys nothing." Ground 3 is recorded as explicitly
+  **unaffected by R274**, which is the one most likely to be misread: making the *count* atomic
+  did not make the runtime interiors thread-safe, so a hidden concurrent reader is exactly as
+  unsound as it was.
+
+**`std.platform`'s vocabulary is re-decided rather than inherited.** R138 chose Go's
+`GOOS`/`GOARCH` names because they were canonical *and* free; the first reason survives the
+pivot and the second does not, so the spellings are **frozen as our own documented vocabulary**
+— churning a user-visible string value would cost every existing comparison for no gain. R138's
+load-bearing half is what makes this invisible: `os`/`arch` are **strings with a wildcard arm,
+never an enum**, so the target set can change without any `match` in existence noticing. Three
+pre-existing defects folded in while there: platform §2 claimed the GOARCH vocabulary while §1's
+example wrote `'x86-64'` and `'arm64'` (neither GOARCH nor Rust), and §4 settled `isValidPath`
+"for the sole current target," which two ruled targets make false.
+
+**Accepted costs, recorded.** Cranelift's optimized output sits below LLVM `-O2` (above). A
+pure-Rust disassembler is required for any codegen display surface, since Capstone is C and would
+drag a C toolchain into the wasm build. And `cranelift-interpreter` is adopted as a
+**differential partner, not an execution engine** — its own positioning is "a separate and
+machine-independent definition of the execution semantics of Cranelift's IR, useful primarily as
+a comparison point," and it is "still a work in progress, as many instructions are
+unimplemented."
+
+**Supersedes / amends.** R233 (bundled Go toolchain retired — a distribution win, since owning
+codegen delivers the one-binary property for a library dependency instead of a second language
+distribution plus its licensing surface; R233's three excluded subtrees, its `go.mod` language
+floor and its separate-attribution bundle all retire with it). R170's layout *constraint* (its
+escape-hatch table survives as recorded history). R149 (determinism basis restated, and codegen
+determinism added as ours). R192 (retired; R278 supplies the replacement). R138 (vocabulary
+re-grounded). R191 (one cache layer, not two; the host-specific halves of its reasoning retire,
+the conclusion stands). compiler §11's "native-runtime alternative (not chosen)" — **now
+chosen**.
+
+**Two pre-existing structural defects in `compiler.md`, fixed while rewriting it**, both found by
+reading the file rather than grepping it: §7 **had no `## 7` heading** (§6.3 ran straight into
+`### 7.1` with §7's intro prose orphaned above it), and **lines 1–5 were a stray earlier draft of
+§3.1's every-prefix-is-its-stage's-initial paragraph, stranded above the `# Compiler
+implementation` H1** — the real paragraph is at §3.1 and better worded, so the stray was deleted
+rather than merged. Adding the missing heading was additive, so §7's subsection numbers survived
+and all **12 inbound references across 9 files** still resolve; they were verified individually
+rather than assumed. One grep lesson worth recording: the reference is spelled **two ways**,
+`compiler §7.x` and `compiler spec §7.x`, so a single-spelling grep returns 6 of 12 and looks
+complete.
+
+**Swept.** 33 non-retired files mentioned Go; they were **not one category**, and sorting them
+before editing is what kept the sweep from both missing sites and over-correcting innocent ones.
+
+*Heavy, hosting claims now false:* `index.md` (Backend entire, the tradeoff paragraph, Using the
+compiler, the libc claim, the `-d` note, and the stale "No implementation exists yet" — `src/`
+exists); `build/compiler.md` (§0, §0.1, §1.0, §1.6, §1.7, §1.8, §2, §3.1, §4, §5, §7 **entirely**,
+§8, §11); `build/tooling.md` (§5's two `//line` dependencies and §6); `build/incremental-compilation-build-cache.md`;
+`build/lexer.md` (the regex dialect, re-grounded onto the RE2 *family* rather than a library);
+`build/modules.md` §5; `concurrency/concurrency.md` (intro, §3, §8, and §5.1's R120 clause);
+`concurrency/await.md` §1 and §4; `overview/high-level-overview.md` (the front-page GC claim).
+
+*Light, a Go name in a claim that stays true once renamed:* `types/complex.md`,
+`types/numeric-tower.md`, `types/string-api.md`, `types/enum.md`, `types/int.md`,
+`types/stringBuilder.md`, `types/regex.md`, `std/platform.md`, `std/io.md`, `std/io-errors.md`,
+`std/datetime.md`, `std/binary.md`. Two of these were **GC claims rather than Go names** and
+needed wording true of reference counting: `types/int.md`'s "a garbage-collected, green-threaded
+language" (justifying why auto-vectorization is not expected) and `types/enum.md`'s "traced by
+the garbage collector like any other managed payload."
+
+*No edit, and listed so the next sweep does not "fix" them:* comparative references to Go as a
+language stay valid — `types/command.md` (`exec.Command` glossing `execve`), `types/bytes.md` (a
+cross-language byte-buffer survey), `std/random.md`'s PCG-64 citation, `std/net.md` and
+`std/time.md`, `build/modules.md`'s unused-import precedent once demoted to corroboration,
+`build/lexer.md`'s `0x_FF` comparison, `build/compiler.md` §1.0's `parser.ImportsOnly`,
+`concurrency/concurrency.md`'s Go-style-`select` discussion (R142), `index.md`'s inspiration
+line, and compiler §1.4's borrow-checker-class disclaimer — which the pivot makes worth
+*re-reading* rather than changing: the host language has a borrow checker, and the implemented
+language still must not. Also innocent on the other grep axes: `types/stream-api.md` and
+`types/iterable-functions.md` (a **stream** collector), `concurrency/await.md` §1 ("the collector
+inherits the failure" — the task collecting *results*), and three unrelated senses of "borrow"
+in `types/stream.md` (a file handle), `types/enum.md` and `bindings/wildcard.md`.
+
+**Deliberately left stale for one session:** compiler §6–§6.3 are R278's, so until that ruling
+lands the file says the evaluator calls Go's `math` while §1.7 emits CLIF. That is a known and
+bounded inconsistency the sequencing buys; restating §6.1's four grounds is R278's whole job and
+half-fixing it would be worse. Likewise compiler §6.1's self-hosting reasoning, which R273 amends
+in principle and R278 applies.
+
+---
+
+**R274 — memory is atomic reference counting; the `lval` returns to 16 bytes.** There is no
+tracing collector, no cycle collector, and no backup GC: every managed payload carries a count,
+a copy increments, a drop decrements, and zero frees. The `lval` is **16 bytes, logically and
+physically** — a `typeid`/flags word plus a payload word that is *either* an inline scalar *or*
+a pointer.
+
+**The corpus had already written this ruling's best argument, as a reservation, and it is quoted
+rather than re-derived.** variables-internals §1.1 closed its R170 escape-hatch table with the
+verdict:
+
+> **forking the GC is the self-hosted runtime on an installment plan** — the moment this project
+> owns the collector's invariants, it owns a collector. Declined now; reserved, deliberately,
+> beside the string refcount-completeness theorem (string-representation §11.1, R169) for a
+> future self-hosted backend, which would take the 16-byte union and string refcounting
+> together.
+
+R273 and R274 **are that reservation being drawn** — as a package, of exactly those two things,
+in the order the spec predicted. R170's reasoning holds up in the way that matters: the
+alternative it declined was not "a smaller value," it was "a collector," and it declined to buy
+one on credit. Buying it outright, with the string theorem adopted in the same ruling rather
+than left reserved, is the cheaper purchase and was always the real option.
+
+**Why the punned payload word is legal now, which is the crux.** The question is the same; it is
+asked somewhere it can be answered. A **tracing** collector must decide "is this word a
+pointer?" at a moment of its own choosing, concurrently, with our code not running, from a
+static per-type map — and our `typeid` cannot help, because nothing reads it. So the payload had
+to be one field with one static pointer-ness, and both choices are fatal. **Reference counting
+asks only at copy and drop sites**, which are *our* program points: the static type is known
+there, or the `typeid` is in the adjacent word, and our code is the thing running. Nothing ever
+interprets the payload at an arbitrary instant with no type context, which was the entire
+difficulty. NaN-boxing and low-bit pointer tagging become ordinary options with it.
+
+**Sub-numbered rulings are new to this log and adopted deliberately.** `R274.1`–`R274.6` have no
+precedent here — the log uses flat numbers, with "Amendment A" where a ruling needed a named
+part. They are taken because R274's pieces are genuinely **one decision about memory**, and
+because R276's fixpoint-termination argument has to cite the acyclicity theorem *precisely*
+rather than cite "R274" and leave a reader to find which half. The numbering is internal
+bookkeeping, not a published surface.
+
+**R274.1 — the value graph is acyclic by construction**, by three independent mechanisms, any one
+of which suffices for the values it covers:
+
+1. **Copy-on-write generation ordering.** A write to storage whose count exceeds 1 **splits** it,
+   so closing a cycle is impossible: making X reference something that references X requires X
+   to be aliased, aliasing forces the split, and the fresh storage points at the *old*
+   generation. **Storage only ever references storage that existed before it.** The ordering is
+   the invariant; the count is just how the runtime notices.
+2. **Snapshot-at-creation.** A capture is a deep-`const` snapshot taken at creation (functions
+   §2.1), so a closure's edges point only at values predating it. Three language rules reinforce
+   rather than merely coexist with this: **no stateful closures** (an explicit non-goal, which
+   deletes the ML/Scheme vector of a mutable cell captured by a closure stored in that cell);
+   module bindings **referenced, not captured** (R262), so recursion goes through an immortal
+   slot instead of a self-edge; and local recursion impossible for the same reason.
+3. **Transfer linearity.** Stream composition transfers the upstream and marks the source
+   *taken*, and a taken handle cannot be re-transferred, so a pipeline is a chain not a ring.
+
+Two worked cases are named in the theorem rather than left to be re-derived, because other parts
+of the design cite it. **R276's error `previous` chain** — the one place the design deliberately
+builds a chain of heap edges — is covered by mechanism 1: attaching to an error whose count
+exceeds 1 splits it, so the chain is generation-ordered like any other storage and cannot close.
+Left implicit, the theorem would have been cited by the very thing that adds edges to it. And
+**`&` creates no heap edge at all**: it exists only as an argument, cannot cross a spawn
+boundary, and no closure can hold one, so it is never part of the value graph. The sole exception
+to the theorem is the channel, which R277 breaks with a rule rather than a collector.
+
+**Counts are atomic for every non-immortal value, chosen for simplicity, with the cost accepted
+rather than mitigated away.** The reason is narrow and decisive: immutable values are exactly the
+ones safe to share *by reference* across tasks, so two tasks can hold one payload and either may
+drop it last. strings-internals §11.1 wrote the objection down years before this ruling proposed
+to overrule it, in its sharpest form, and it is **conceded in full and answered rather than
+denied**: a refcount is "an inc/dec on **every `lval` copy and drop**, the most frequent
+operation in the runtime," *and* "because immutable strings are exactly the values safe to share
+by reference across tasks, the counts would have to be **atomic**: cross-core contention on every
+shared hot string." Both halves still bite. What changed is the other side of the ledger — the
+collector those costs were being compared against is gone, so "purchased for a collector we do
+not need" no longer applies, and counting is not an addition but the mechanism. The residual
+contention is **purchasable later and per-object**, by techniques needing no language rules
+(immortalization, count elision for non-escaping scope-local pairs, biased reference counting,
+a small-string copy threshold), while the semantic complexity of a non-atomic scheme would have
+had to be in the language from the start. Simplicity now, measurement later, in that order and
+on the record.
+
+**The immortal class is enumerated and uncounted:** module-level `const`s (module scope admits
+only `const`), comptime-folded values, capabilities (zero-data), function descriptors and
+capture-free closure blocks. These are never freed, and they are also most of what gets shared
+across tasks — which makes immortalization the mitigation that actually reaches the contention
+case, where biased reference counting pointedly does not (BRC gives the owner thread the fast
+path and every other thread a slower one, so it does **not** help a `const` genuinely shared by
+many tasks; that limit is recorded with it).
+
+**The regression to price, stated as one fact because it is one.** tables-internals §3's
+count-free citizens were "**const tables** (deeply immutable, never split — nothing to count,
+which is why cross-task const sharing is free)" — *all* const tables. That is now true only of
+the **immortal** ones. A `const` built at run time — every `const snapshot = original`, every
+deep-`const` capture, every `const` handed across a spawn boundary — needs no COW discriminator
+and still needs a **lifetime** count, so "cross-task `const` sharing is free" becomes "costs two
+atomics." This is simultaneously R274's largest performance regression and its central
+justification: `const` sharing by reference is **why** the counts must be atomic at all.
+
+**The failure asymmetry inverts, so the count is signed and saturation is sticky.** Under a
+tracing collector the count was only a COW discriminator and both failure directions were
+survivable: an overcount meant a spurious split, and 31-bit saturation "degrades to exactly the
+sticky behavior — safe" (R200). Now the count **is** the lifetime authority, so an overcount
+**leaks**, saturation leaks by construction, and an undercount is a **use-after-free**.
+Saturation must therefore be **sticky and never wrap** — R200 recorded that as a safety extreme
+and it is now a soundness requirement — and the count is **signed**, so an over-release goes
+0 → −1 and traps, where an unsigned count would wrap to a large positive value and the object
+would silently never die, indistinguishable from a live one. One signed range check catches both
+ends; the sign bit costs one bit of a field with a billion of headroom; and the choice is
+forward-compatible with biased reference counting, whose shared counter is signed by
+construction. R200's "when in doubt, count high" license is **withdrawn**, and what replaces it
+is structural rather than advisory: a count whose only decrementer is a destructor the compiler
+emits makes pairing an invariant of the type, and a thread-safety marker makes the
+single-task discipline a compile error instead of a code-review item. The margin moved from the
+arithmetic to the compiler.
+
+**concurrency §2.1's crossing taxonomy survives verbatim, and the reasoning is the crux.**
+Deep-copying mutable data at task boundaries is the **data-race** guarantee, independent of
+counting; `const` sharing by reference was threatened only by *non-atomic* counting. With atomic
+counts nothing in the taxonomy changes — no copy-on-send for const, no identity loss, no
+provenance checks — and channels §4's `const`-shares clause stands. What did need fixing is that
+channels §4 named "the non-atomic-refcount argument" as the thing *forcing* eager deep copy:
+eagerness survives as the data-race guarantee, but its stated cause was exactly what this ruling
+retires. The same shape appears at concurrency §2.3, where the taken mark's
+write-once-then-read-only argument stands on its own and only its corroborating clause goes.
+
+**R274.2 — strings have no borrowed tier: slicing copies.** The `borrowed` descriptor tier and
+the `isBorrowed` flag are **deleted**. Every string is inline or a block; `slice` and every
+extractor built on it allocate, O(n) in the result's length.
+
+*Why, and why now.* Under a tracing collector the pin was invisible machinery — an interior
+pointer, no count, and the collector kept the parent alive for free — so a slice cost one
+descriptor and the retention was a documented footgun with `copy` as the escape hatch. Under RC
+none of that holds: a borrowed tier would need an **explicit reference to the parent**, a count
+on it, and a drop path, so it stops being free exactly when its hazard stops being theoretical.
+And the hazard was always the motive: a slice keeps its *whole parent* alive for as long as it
+lives, which under deterministic destruction becomes a retention bug a user can observe and
+cannot fix without knowing to reach for `copy`. Specifying the tier costs more than deleting it.
+The construction use case it partly served has a better answer already in the language:
+`stringBuilder`.
+
+*What it buys.* **R274.1 gets stronger, not merely preserved**: with no borrowed tier *and* the
+fused block (R274.5 — the two are needed together, since a separate descriptor still holds an
+edge to its buffer), the string value graph has **no heap edges at all**, so the
+refcount-completeness theorem stops needing an acyclicity argument and becomes an observation.
+R169's own phrasing — "an owned buffer references nothing" — turns out to have assumed this
+shape. **`copy` loses its string role entirely** and becomes a universal no-op on strings,
+deleting a required idiom from the user's vocabulary and dissolving R169's worry about
+"promoting `copy` from optimization to memory-correctness obligation": there is no obligation
+left to promote. A flag bit is freed. And unbounded parent retention, the one memory pathology
+strings had, is gone **by construction**.
+
+*What it costs, priced honestly.* `slice` goes **O(1) → O(n)**, and with it `before`/`after`/
+`between`, the `trim` family, `split`, and `lines` over an in-memory string: each piece is now
+an allocation and a copy. The worst realistic case is line- or field-oriented processing of a
+large in-memory string, which goes from one buffer plus N descriptors to **N buffers**. Two
+things bound the damage and both are recorded in the API: pieces at or under the **8-byte inline
+tier allocate nothing**, which covers most delimiters, fields, and short tokens; and **streaming
+sources were never borrowing** — `lines(fd)` reads from a descriptor and already materialized
+each line, so the idiomatic large-input path (io §6, `examples/tree-grep.md`) is **unaffected**.
+`trim` is the entry worth a second look, since trimming a large string was O(1) and is now a
+full copy of what remains.
+
+*One genuine improvement folded in, not a cost.* strings-internals §9 said `codepoints()` yields
+"borrowed slices into the parent" for non-ASCII elements. That was always needlessly
+pessimistic: a codepoint is at most **4** UTF-8 bytes and the inline tier holds **8**, so
+*every* codepoint fits inline and the view is **allocation-free for all input**, not just ASCII.
+`graphemes()`/`characters()` is the one view that genuinely regresses, a cluster having no
+length bound — ASCII, Latin-with-combining and single CJK clusters fit inline, long ZWJ emoji
+sequences allocate per element — and that is an acceptable place to pay, since grapheme
+iteration already does break-table lookups per element and was never the cheap view. `bytes()`
+is unaffected, and §9's wording calling its elements "borrowed views" was wrong even before this
+ruling: a `byte` is an inline scalar with nothing to borrow.
+
+**R274.3 — the table header: the layout tax comes off, and the accounting moves out.**
+tables-internals §1.4 priced the header at "56 bytes → **Go size class 64** → the whole header is
+one cache line," and every line item was a Go artifact: `entries: []entry` was a 24-byte Go slice
+header, and `intIdx`/`strIdx` were spelled as Go `map` types. Giving the values column its own
+inline `{len, cap}` — the move strings make by putting the count and length in the block —
+reduces the table's values field to one pointer, so the header **shrinks even while gaining the
+proto descriptor pointer**, still inside one cache line. The structural claim (one cache line)
+and the derivation that empties the flag word stay; **the line-item sum moves to
+`runtime-implementation.md`**, where a reader wanting arithmetic should find it and where it can
+drift without falsifying a spec. Three consequences, each a changed claim rather than changed
+wording:
+
+- **The single packed flag word splits.** R200 packed an immortal bit, a 31-bit count and a
+  32-bit hole count into one word to make its budget. The count must now be independently
+  atomic, so it becomes its own `atomic i32` (signed, sign carrying immortality) with holes
+  beside it as a plain `u32`. The soundness argument is COW's and is stated: holes are written
+  only by a sole owner, because any write to storage with count > 1 splits first — so **the count
+  must be atomic and the holes must not be**, and the discipline that makes that safe is the one
+  R274 already relies on. Only the packing changed; the counts still fit a word pair and the
+  header still fits its line.
+- **§1.3's byte claims become mechanism.** "A list entry is **24 bytes, not 48**" becomes "**a
+  list entry is one `lval`, not two**"; "Keys: 24 bytes where stored" becomes "keys cost an
+  `lval` where stored, and nothing in the keyless modes." §1.4's PHP comparison becomes the
+  structural one — **our list element is the value alone, where PHP's packed `Bucket` carries a
+  value plus a hash plus a key pointer even for a pure list**. All three are *better* claims than
+  the figures they replace: they are true of any future `lval` width, where the byte figures
+  needed rewriting on this pivot and would need it again. The byte-figure rule the sweep followed
+  throughout: where a sum appears, ask what claim it was supporting and write *that*.
+- **§1.5 was in no earlier plan and has three sites.** R201's fingerprint-word revival condition
+  cited "the header's 64-byte size class holds one spare word of allocation slack (§1.4 is 56
+  bytes)" — a derived sum that both changes and should not have been there; the claim it supports
+  ("cycles only, zero marginal memory") *survives and strengthens*, since the new header leaves
+  more slack, so the slack is now stated structurally. The map **hysteresis** rule rested on "Go
+  maps release nothing anyway," which dissolves — a swiss table of our own can shrink — so
+  no-shrink-back now stands on thrash avoidance alone, which it does. And R274.4's null payload
+  **adds a rung above the nil-ness ladder**: the dispatch tests the payload before it tests
+  `keys`. The swiss-group argument for the ≤8 linear scan is **unaffected and vindicated**.
+
+**R274.4 — the empty table is a null payload, and R199's singleton is subsumed.** An empty
+table's `lval` has no payload at all. This delivers all three properties the global singleton was
+built for and deletes the machinery that bought them: **zero allocations** because there is
+nothing to allocate rather than because one object is reused; **`[] == []`** as a register
+compare of two zero words rather than a shared-storage pointer compare; and **nothing to count**
+because nothing exists, where the singleton had to be flagged count-free and always-shared with
+every write path treating it as shared and no count write ever permitted — the "immortal-refcount
+trick," which goes entirely. The honest trade: the singleton let empty tables flow through R200's
+ordinary nil-ness dispatch where a null payload needs an explicit test *before* it, but the test
+is a register compare against zero replacing a **dependent load**, so the branch is not a
+regression. Null means **no entries and no protos**; a table bearing even a stateless protocol
+still needs its header, because the applied set has to be recorded. The singleton does not
+survive into the immortal class — it is subsumed, which is the better outcome.
+
+**R274.5 — an owned string is one allocation: a count, a byte length, and the bytes.** Today's
+§2 makes an owned string **two** heap objects: a 16-byte descriptor `{length, ptr}` behind
+`dataPtr`, plus the buffer. Under RC that is wrong twice: **the count has no home** — the split
+named no field for one — and **R274.2's headline claim is false as written**, since with the
+borrowed tier gone the descriptor still holds one edge to its buffer, making the string graph a
+two-level tree rather than edgeless. Fusing fixes both: the block is `{count, length, bytes…}`,
+the payload points at it directly, and a **dependent load disappears from every long-string
+read**. **No capacity is stored, because strings never grow** — stated as that invariant rather
+than as a field list, because the one exception needs it.
+
+*The exception is a stated guarantee.* stringBuilder §5 specifies `build()` as **O(1), sharing
+the buffer under COW**, and **R99 retired `take()` on exactly that ground** ("redundant under
+copy-on-write"). But a builder's buffer **grows geometrically**, so its allocation exceeds the
+built string's length and that string cannot derive its extent from its length. The premise holds
+for every string born of interpolation, `join`, or slicing; it fails for the one born of
+`build()`. **The O(1) guarantee is kept and the mechanism is deferred to implementation** —
+several routes work (recording the extent or its size class in the header's existing padding,
+which costs nothing and keeps `build()` flat; a right-sizing realloc within a size class; or an
+exact-size copy, the one route that costs R99 its stated rationale and should be taken only
+deliberately). What the ruling *does* is name the guarantee as load-bearing and the
+derive-from-length rule as having this one exception, so whoever picks a route knows what must be
+preserved. Letting the spec assert derive-from-length flatly is how R99's reasoning would get
+quietly invalidated later.
+
+*Two deferrals this opens, both recorded with reasons rather than decided.* The fused header's
+padding is the natural home for §6's **cached hash** — a 32-bit hash fits, a 64-bit one does not
+— so it **competes with the `build()` extent byte for one slot, and picking either decides the
+other**, a coupling §6 was deferring the hash without knowing existed. And **descriptor-SSO
+reopens**: §2 rejected it for adding "a fourth representation to branch on," and with the
+descriptor gone there is no fourth representation, so the 9..15-byte band's second allocation
+could disappear for free. Both had grounds this ruling removes, so both want re-deciding rather
+than inheriting.
+
+**R274.6 — the calling convention: arguments borrow, returns transfer.** A tracing collector made
+argument and result ownership a non-question; removing the Go notation from
+functions-internals §4 exposed that nothing in the corpus answered it. **Argument transport
+borrows**: calls are synchronous, so every reference the caller holds outlives the call, and
+neither the call site nor the uniform entry adjusts a count to move arguments *in*. **A parameter
+is counted when the callee writes, stores, or returns it**; otherwise the binding is a borrow.
+The write case is load-bearing and an unqualified "arguments borrow" is **unsound** without it:
+variables §5 makes a non-`&` parameter mutable with value semantics supplied by copy-on-write,
+and COW's split decision reads the count, so an uncounted written parameter would leave the count
+under-reporting live references and the callee would write **in place**, mutating the caller's
+value. **Returns transfer**, borrowing a result being unavailable since the callee's frame is
+gone. And the obligation that falls out and is easy to miss: **a function returning one of its
+parameters must increment it**, since it is handing out a reference held only for the call's
+duration — omitting it is an *undercount*, a use-after-free rather than a leak, which is why it
+reads like a missing optimization. Because the uniform entry is generated **per literal**, it
+knows which of its own parameters need the increment, so the dynamic path costs no more than the
+static one: no descriptor bit, no runtime test. None of this is user-visible — "borrow" is a
+statement about count traffic, never about mutability.
+
+**The proto axis fuses into the table block, and the applied set is interned.** §4 described the
+protocol axis as "a small vector of `(protoId, *stateStruct)` pairs," which is N+1 allocations
+for N protos — routine given §7's transitive requirements — and N+1 counted objects to tear
+down. Because §1.4's header is fixed-size and the columns are separately allocated, the per-table
+proto state lives **inline in the block after the header**, at a constant offset, with `apply`
+rebuilding the block rather than growing it; what the header points at is an **interned
+applied-set descriptor** (ordered protoIds, state offsets, total size, and a **drop list** of
+counted field offsets for teardown), a compile-time `.rodata` constant for the static `apply`
+operator since that form's set is statically known including §7's expansion, with runtime
+interning needed only on the `applyDynamic`/`unapply` paths. Four consequences each needed a
+sentence of spec rather than an implementation note:
+
+- **Ordering is observable, so the descriptor interns ordered sequences.** protocols §8 yields
+  `@@tab` as "an application-ordered list" and json §2.1 emits `@@` sections in application order
+  as "the requirement-safe replay order, a requirer never preceding its requirement," while §8
+  also says the order is "**not** semantically load-bearing… nothing dispatches on order." So
+  order never reaches a hot path but cannot be canonicalized by protoId: the descriptor's array
+  order *is* the application order, an observable property at zero extra storage.
+- **Reaching the state costs no chase; learning its offset sometimes does.** The offset is a
+  compile-time constant wherever the concrete applied set is known; at a polymorphic `@P`
+  boundary it needs the descriptor plus §4's existing tiny scan, cacheable per site by
+  descriptor-pointer compare.
+- **Applying to a shared table splits it**, and this is the unstated mechanism behind a promise
+  protocols §6.3 already makes. `&tab.applyDynamic(p)` is an ordinary mutation requiring a `var`,
+  so count > 1 splits first and the split deep-copies the proto state and increments its counted
+  members. §6.3's "no `@P` promise can be broken by someone else's later apply" is *true because
+  of* this.
+- **§1.4's one-cache-line claim needs qualifying** to proto-free tables; a proto-bearing table
+  spans two or more lines. A correct trade against a dependent load, but false unqualified.
+
+**§4 asserted a density and now states the mechanism.** "Protocol state gets C-struct density"
+was a claim with one datapoint. The fix is not arithmetic but the invariant the arithmetic stood
+in for: **a protocol member costs its declared width, where the same fact held as a table entry
+costs a key `lval` beside a value `lval`** — so a scalar member is one unboxed word against two
+boxed ones, in one allocation against the header-plus-two-columns the entry form needs, and the
+ratio follows from the mechanism on any future layout. Stated in §4 as the structural form of
+R194's rationale, and in `types/tables.md` as well, because together they say what the corpus
+previously only implied: **protocols are the record mechanism and tables are the collection
+mechanism**, and the representation is what makes that true rather than stylistic advice. One
+width question §4 left unanswered is settled with it: **an unboxed `string` member is a full
+string `lval`**, since "unboxed" means "not behind an `any` box," not "narrower than the value
+needs" — narrowing it to a pointer would cost every short `name: "Lucas"` its inline tier.
+
+**Table keys reopen, and the ruling disposes of them.** tables-internals §1.3 rejected a 16-byte
+key on two grounds and this ruling kills exactly one: "**16 bytes is the forbidden union** — a
+`{meta, word}` key needs `word` to be sometimes an int scalar and sometimes a string pointer,
+exactly the maybe-pointer word Go's precise GC forbids (value-representation §1.1's theorem,
+**striking a second time**)." That is the theorem retired here, so a punned key word is legal —
+and since an `lval` is itself 16 bytes, the shrink it guarded has already happened. The second
+ground **survives untouched**: "8 bytes died by our own ruling" rests on R195 pinning the cap to
+entry count and "**never key magnitude**," a *language* ruling no backend change can reach. So
+§6's deferred side-array-index scheme is **obsoleted rather than answered** — its entire selling
+point was "an index, not a pointer, so the GC objection vanishes," and with no objection left the
+simpler union dominates it. Whether to shrink a key *below* an `lval` is now a narrower,
+measurement-driven question.
+
+**tables-internals §2 re-grounds, and comes out stronger.** An entire section — *"Why Go's map is
+trusted with the lookup half"* — rested on facts that were Go's: the Swiss Table over extendible
+hashing, AES hashing with a per-process seed, "pointer-free key/value groups are noscan to the
+GC," and "the pinned toolchain inherits map improvements for free." It was in no earlier sweep
+list, and it is the re-ground-don't-delete class at its clearest, because **the section's lesson
+is its last sentence**: "a restrictive API is what buys the fast implementation," drawn from
+C++'s `unordered_map` being slow *by standard-committee contract* while the no-interior-pointers
+bet left a runtime free to move entries. That argument transfers to a `hashbrown`-class table
+intact, and it **strengthens**, because our index is more restrictive still: it stores *positions
+into the columns*, never keys, so nothing can point into it, nothing may iterate it, and a key is
+never stored twice. The C++ cautionary tale and the eat-our-own-cooking conclusion both stay;
+only the vendor changes — and the vendor being an implementation detail is the test the section
+passes, since when the backend changed its conclusion did not.
+
+**Two further invariants the index's restrictiveness buys, which look unrelated and are not.**
+Because nothing may ever iterate an index, the hash can be **randomly seeded per process**, which
+it should be — `fromJson` builds string-keyed tables from foreign documents, a hash-flooding
+surface PHP learned about the hard way — and **R278's comptime determinism is safe for the same
+reason**, needing no seed pinning, because no comptime result can observe a seeded order. The
+invariant both rest on is one line and worth an explicit test: *nothing may ever iterate an index
+map.*
+
+**Two corrections folded in, the first genuinely semantics-adjacent.** `&` is a pointer to the
+**binding slot for every type**, not just scalars — because a COW split through a reference must
+repoint the caller's binding, and a callee holding only the storage pointer physically cannot
+publish the fresh block back. This is a **pre-existing defect, not a pivot consequence**: it was
+equally wrong under Go hosting, and `&` was never safe to implement the way variables-internals
+§1 and variables §5.1 described. Second, the stale phrase "or a `use`-capture of a `var`" (that
+capture having been deleted, functions §2.2) had **three** live sites — variables-internals §1
+twice, including the claim that an escaping capture **boxes** the scalar, and
+functions-internals §3's "one deliberate exception is unchanged from value-representation §1" —
+while concurrency §2 already recorded the capture as gone and needed no edit.
+
+**"noscan" needed replacement vocabulary, chosen once and applied uniformly.** The Go GC term
+appeared 7 times across the three internals files. The replacement is the property plus its
+consequence: a block is **pointer-free**, and what that buys under counting is **no per-element
+count traffic** — nothing to decrement, nothing to walk, a `memcpy` to copy and one deallocation
+to free. That is a stronger claim than "zero GC scanning," because scanning was work a collector
+did on its own schedule where this is work that does not exist.
+
+**One recorded cost disappeared, and is noted as such so nobody hunts for it.** R170's "honest
+residue" was that heterogeneous dynamic arrays fit fewer `lval`s per cache line than specialized
+ones, "paid only on data that is actually mixed." With the union restored a mixed array has the
+same per-element width as a specialized one, so the penalty is **gone**. The flip side is stated
+honestly: homogeneous specialization no longer buys anything for a merely heterogeneous array,
+and what it still buys — halving a monotyped numeric list to 8 bytes per element — was always the
+case that mattered.
+
+**Rejected alternatives, recorded.** *Non-atomic counts with a copy-at-task-boundary discipline*:
+sound, and it costs a chain of semantic rules (const copied at spawn, share-only-when-provably-
+dominated, a special atomic class for stream referents, a borrow-domination analysis, identity
+not preserved across boundaries) *all* of which exist solely to keep the counts non-atomic, and
+all of which atomic counts dissolve. *Mixed atomic/non-atomic by object class*: possible (Rust's
+`Rc` and `Arc` coexist) but requires per-object agreement, hence a header bit and a branch at
+every inc/dec, plus a soundness obligation spanning the whole compiler whose failure mode is a
+race or a use-after-free.
+
+**Supersedes / amends.** R170 (the 24-byte layout retired; the escape-hatch table kept as
+history). R199 (**subsumed**, not generalized, by R274.4). R200 (the count's purpose and failure
+asymmetry invert; the share field becomes signed; the count-high license withdrawn). R169 (the
+refcount theorem **adopted** rather than rejected, and its separate-string-heap rejection
+**re-grounded** — its premise was that a tracing collector had already solved the problem for us,
+and its two backup grounds were equally host-specific, arenas being "experimental, stalled" and
+manual memory meaning "the first unsafe memory anywhere in the system," neither true of Rust;
+the new ground is that R274.2 and R274.5 already bought most of what a private heap would. Its
+close-packing rejection survives untouched, being about *pinning*, and is moot from the other
+direction too). R194 (unaffected and vindicated; gains the descriptor's drop list and the string
+width answer). R196 (unaffected; refined by making the undefined `lval` all-zeros, so a
+zero-filled column is already a valid tombstone array and reserving `typeid` 0 for `undefined`).
+R197/R198 (unaffected and vindicated; both byte figures improve). R201 (unaffected and
+strengthened; the slack must be stated structurally). R195 (unaffected and **load-bearing** — it
+is what keeps the 8-byte key dead after the 16-byte one revives). R99 (unaffected and newly
+load-bearing). R228/R229 (decisions stand; string-api's `slice` **cost model** amended).
+R102/R105 (unaffected: views stay streams, restart stays free, both resting on immutability
+rather than on borrowing). R205, R250, R254, R262, R115, R117, R119, R142 (unaffected —
+language-level and backend-independent).
+
+**Swept.** `internals/internal-representation-of-variables.md` §1, §1.1, §6, §6.1 — the heaviest
+single file, and the one holding the retired theorem nine other sites cite.
+`internals/internal-representation-of-tables.md` **§1 through §6, which is the whole file**: §1
+(the shape), §1.1 (the all-zeros tombstone), §1.2 (the recovery citation and the R202
+accounting), §1.3 (first bullet dies, second survives, both byte claims become mechanism, the
+deferred key scheme obsoleted), §1.4 (rebuilt per R274.3 and R274.4), §1.5 (three sites), §2
+(re-grounded entire), §3 (the asymmetry inversion), §4 (the proto axis), §5 (the boxing
+sentence), §6 (the retired knob). `internals/internal-representation-of-strings.md` §1, §2, §3,
+§6, §7, §9, §10, §11, §11.1 — §7 deleted and rewritten, §2 losing a tier and gaining the fused
+block, §11 moving two entries. `internals/internal-representation-of-functions.md` §1, §1.1, §2,
+§3, §4 (which also retires "trampoline" as a term — see below).
+`internals/internal-representation-of-streams.md` §1, §2, §2.1, §3.
+`concurrency/concurrency.md` §2, §2.3 and §7 — §7's three refcount sentences sit in the
+*guarantees* section, the worst place in the corpus to leave this wrong.
+`concurrency/channels.md` §4; `concurrency/await.md` §2 (a never-awaited promise's result was
+"dropped when the promise is collected by the GC"); `declarations/protocols.md` §6.3;
+`bindings/variables.md` §4.1 and §5.1; `expressions/defer.md` (all three GC sites);
+`types/tables.md`; `types/functions.md` §1; `types/string-api.md`; `types/string.md`;
+`types/stringBuilder.md` §5; `types/stream.md` §4; `types/enum.md`; `index.md`'s rows for the
+table, function and stream representation specs.
+
+**`expressions/defer.md`'s preamble was the single clearest case of this pivot invalidating a
+spec's own rationale while leaving its conclusion correct**, and it belonged to R274 rather than
+R276 — the invalidation is this ruling's and the replacement motive needs nothing from R276, so
+leaving it would have left a false claim standing for a session for no reason. `defer` opened by
+explaining itself: "because garbage collection is non-deterministic (value-representation §6):
+the GC eventually frees memory, but it does not promise *when*…". Under RC destruction *is*
+deterministic, so the motive argued for something that no longer holds. The replacement is
+better and is now written: **`defer` orders actions, not releases.** Releases are automatic and
+prompt; closing, finishing, committing, flushing where a failed flush must be reported, and
+logging are not, and no count can infer them from a reference graph. Two more GC sites in the
+same file were swept with it — §7's "unlike GC finalization," which survives as a comparison to
+other languages but no longer contrasts with *our* backend, and "needs nothing (the GC handles
+it)," which goes false and is restated as "the release is already exact."
+
+**"Trampoline" is retired as a term.** functions-internals called the second call entry a
+trampoline, which named a mechanism it does not have — a trampoline is a thin stub that *jumps*
+— while the entry does substantial work: binding, defaults, named resolution, boxing and
+unboxing. The two entries are now **native** (the function's own typed signature) and **uniform**
+(the one signature every function in the program shares, which is exactly what makes an unknown
+callee callable); `dynEntry` becomes `uniformEntry`. §4 gains a **§4.0 motivating the split**,
+since a spec that names two entries should say why one cannot serve. One unrelated use of the
+word survives at compiler §7.3, for the wrapper around a task body that resolves its promise and
+drains defers; that one is genuinely a wrapper, and the collision is itself an argument for
+dropping the term.
+
+**Descriptors are immortal because the literal set is closed at compile time, exactly like the
+type universe.** Every function literal is visible to the compiler, including literals nested
+arbitrarily deep inside conditionals, loops and other literals — a literal is *syntax*, and
+syntax is enumerable even when its evaluation is not. How many closures a literal mints at run
+time is unknowable; *which literals exist* is not. So descriptors are static read-only data with
+no maintained count, which is also what lets `names` and `defaults` hold managed values: a
+read-only object cannot carry a maintained count, and both arrays' contents are immortal by
+construction (parameter names are literals, defaults are ruled comptime-known constants).
+Capture-free closure blocks are immortal for the same reason, and **keep the count field anyway**
+with immortality carried in the sign, so every copy and drop path stays branch-free on block
+shape. Dead-stripping the unused entry is now **ours**, where a host linker did it before.
+
+**Not changed, and recorded so it stays that way.** Atomic counts (decided for simplicity, cost
+accepted). No borrowed string slices. Task kill (R120, reaffirmed). Per-task heaps (reaffirmed).
+The GOOS/GOARCH spellings (frozen). 64-bit-only targets (R193, reaffirmed on its surviving half).
+tables-internals §2's API lesson (re-grounded onto a borrowed swiss table). R169's
+separate-string-heap rejection (re-grounded onto R274.2/R274.5). protocols §8's ordering
+sentences, which were **checked against the new descriptor and confirmed correct** — worth
+recording so the next sweep leaves them alone. Each of these has a *removed* Go rationale and a
+*retained* decision, which is exactly the shape that invites accidental reopening by a later
+reader who finds the old ground deleted.
+
+**Still open, deliberately.** Biased reference counting, bounded by the limit recorded with it.
+The small-string copy threshold. Whether to *take* the 16-byte table key this ruling makes legal.
+`build()`'s route against the derive-from-length rule (the guarantee is not open; only the
+mechanism is). Descriptor-SSO and the cached hash, which now compete for one slot. The per-shape
+size table, the index-map choice, the allocator, and the string block's padding tenant all live
+in `runtime-implementation.md` beside the code, not in `specs/` — per the byte-figure rule, the
+spec carries the mechanism and that file carries the arithmetic.
+
+---
+
 ## Still open (out of scope of these rulings)
 
 The F-series is **closed** (audited by R124): F4 (`list` drift vs panic) was resolved

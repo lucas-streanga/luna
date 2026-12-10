@@ -50,23 +50,37 @@ section, and `_` because this match chooses to be exhaustive. First matching arm
 bottom.
 
 The intended distribution is a single `luna` binary that is the whole toolchain, runner, compiler,
-formatter, and language server, and a static library for embedding. The Go toolchain that compiles
-the emitted source ships **inside** that binary (R233, compiler §0.1), so installing Luna never
-means installing Go. No implementation exists yet; this repository is the language's design.
+formatter, and language server, and a static library for embedding. Code generation is linked
+**into** that binary (R273, compiler §0.1), so installing Luna means installing nothing else: no
+host language's toolchain, no C compiler. This repository is the language's design; a reference
+frontend has begun under `src/`, and it implements the spec rather than leading it.
 
 ## Backend
 
-Luna compiles to **Go source**, which a bundled, pinned Go toolchain then compiles to a native
-binary. Go is the chosen backend because:
+Luna compiles **to machine code**, through its own code generator. The compiler is written in
+**Rust** and codegen is **cranelift** (R273); the targets are `linux-x86-64` and `linux-arm64`,
+64-bit only. Cranelift is the chosen backend because:
 
-- Its semantics are close enough to Luna's that little is lost in translation.
-- It is a well-performing language with a high-quality garbage collector, which Luna uses directly.
-- It provides multiple target platforms and backend optimizations for free.
-- Its compiler is fast, which is what lets Luna also be a scripting language.
+- Its compilation is **fast**, which is what lets Luna also be a scripting language — the property
+  the whole run-or-compile commitment rests on.
+- It is an embeddable **library**, so there is no external toolchain to discover, bundle, or
+  version, and its IR verifier runs in-process (compiler §1.7) as a check on our own emitter.
+- It cross-compiles by target triple, with no sysroot for a pure Luna program.
 
-The tradeoff Go imposes, that Luna values holding heap pointers cannot share a machine word with
-scalars under Go's precise GC, is met in the value representation (see the internal-representation
-specs); it does not leak into the language.
+**LLVM was rejected**, and the reason is worth stating because it is not performance: two
+optimizing backends drift semantically and have disjoint bug surfaces, so one is not a second
+opinion on the other, it is a second thing to debug. The accepted cost is that cranelift's
+optimized output sits below LLVM's, which is the right trade for a language whose performance story
+rests on **not emitting boxed values in the first place** (compiler §7.1.1) rather than on backend
+optimization.
+
+The runtime is Luna's own. **Memory is atomic reference counting** (R274), which makes destruction
+deterministic — a property the language spends elsewhere, in `defer`, in `secret` zeroization, and
+in prompt handle release. Green threads run on our own scheduler. Nothing about the value
+representation, the collector, or the task model is inherited from a host language, which is what
+lets each of them be chosen for Luna rather than accommodated: the `lval` is a **16-byte** tagged
+value precisely because a reference count reads its tag only where the tag can be read (see the
+internal-representation specs).
 
 ## Using the compiler
 
@@ -75,24 +89,36 @@ $ luna myprogram.luna
 ```
 
 Runs the program. Imports are filesystem-based, so one file may pull in many Luna modules. Build
-artifacts are cached under `$HOME/.lunalang/` — the bundled Go toolchain's own build cache included,
-so one directory holds everything (R233) — and rebuilds are incremental, so after the first run
+artifacts are cached under `$HOME/.lunalang/` — one cache, ours end to end, with no host
+toolchain's cache layered beneath it (R273) — and rebuilds are incremental, so after the first run
 there is no start-up cost, which is what keeps direct execution scripting-fast.
 
 ```
 $ luna -c myprogram.luna        # or --compile
 ```
 
-Compiles the program to a **self-contained** native binary, with no dynamic dependence on libc or
-the Go runtime (both statically linked). Same caching and incremental rebuilds.
+Compiles the program to a native binary, with the Luna runtime linked in statically — one file to
+copy, no Luna installation required to run it. Same caching and incremental rebuilds.
+
+**What is honest to promise about libc, today**: a compiled binary links the system C library
+**dynamically**, so "self-contained" means self-contained *with respect to Luna* and not fully
+static. The intended end state is **no libc for a pure Luna program**, which the design already
+pays most of the way toward — the allocator, the scheduler, and the math functions are Luna's own
+(R273, R278) — leaving process startup, raw syscalls, and DNS. The expected rule is therefore
+**per-program rather than global**: a program using no FFI needs no C library and links fully
+static, while the future FFI surface pulls one in (compiler §1.8 carries the same fence against
+cross-compilation). This is deliberately recorded as a direction rather than a guarantee, because
+a static-linking promise is the kind that gets quoted back.
 
 ```
 $ luna -d myprogram.luna        # or --debug
 ```
 
-Builds in debug mode, emitting debug symbols; release mode is the default. Debug builds are
-unoptimized at both the Luna and Go levels so a debugger can map native frames back to Luna source
-(see the tooling and compiler specs).
+Builds in debug mode, emitting debug symbols; release mode is the default. Debug builds skip the
+Luna-level optimizations that destroy the value representation — static unboxing, constraint
+elision, comptime folding — and run codegen unoptimized, so every Luna value is a real, findable
+value in the frame and a debugger maps native frames straight back to Luna source (see the tooling
+and compiler specs).
 
 ```
 $ luna -f myprogram.luna        # or --format
@@ -183,7 +209,7 @@ table is a map.
 | std.csv / std.yaml / std.xml | `csv.md`, `yaml.md`, `xml.md` | Per-format constraint + reader modules; csv also carries its writer (`toCsv`, the R157-family comptime generator, R173). |
 | std.time | `time.md` | The time module (R132): built-in `duration`/`instant` with dimensional operators, the one monotonic clock, `sleep`, the `time` capability. Date-less by design. |
 | std.datetime | `datetime.md` | The calendar module (R133): the immutable `datetime` protocol (timestamp + mandatory timezone), `timezone` (IANA zones vs fixed offsets, bundled tzdb), the two arithmetic families with ruled DST policies, ISO 8601 text. |
-| std.platform | `platform.md` | The smallest module (R138): one export, the `const` target-facts table (`os`/`arch` as Go-vocabulary strings, `lineEnding`, `pathSeparator`); comptime access is conditional compilation, not a host leak. |
+| std.platform | `platform.md` | The smallest module (R138): one export, the `const` target-facts table (`os`/`arch` as strings over a documented vocabulary, never enums, R273; `lineEnding`, `pathSeparator`); comptime access is conditional compilation, not a host leak. |
 | std.process | `process.md` | The process-self module (R134): `args()` under `argv`, `envVars()` under `env` (secret-valued, relocated from exec); no `chdir`, no `exit()`. |
 | std.filesystem | `filesystem.md` | The structure module (R135): the `path` constraint + pure path ops, `exists`/`stat`/`entries`/`walk`, create/delete/rename/copyFile, temp files — under `filesystem`; the ioError family extended. |
 | std.random | `random.md` | Randomness (R139): seeding is the effect (`entropy`: `randomSeed`/`randomBytes`/`randomStream`), generation is pure (`prng` = a PCG-64 stream, `next*`); restart is replay; every run replayable from one logged seed. |
@@ -224,7 +250,7 @@ table is a map.
 | Lexer | `lexer.md` | The token inventory: lexer modes, per-lexeme RE2 patterns, and maximal-munch ordering. |
 | Grammar | `grammar.md` | The context-free grammar over those tokens: the expression, type and pattern grammars as productions, the closed sub-grammars, and what the parser deliberately admits. |
 | Modules | `modules.md` | The file-is-a-module system: static, DAG-shaped imports bringing names into scope. |
-| Compiler | `compiler.md` | The compiler's phase pipeline, IR, optimization passes, and Go emission. |
+| Compiler | `compiler.md` | The compiler's phase pipeline, IR, optimization passes, and cranelift codegen. |
 | Incremental compilation & build cache | `incremental-compilation-build-cache.md` | The per-module artifact cache and its correctness/reuse rules. |Fir
 | Tooling | `tooling.md` | The compiler-provided formatter, language server, and debugger. |
 
@@ -234,9 +260,9 @@ table is a map.
 |-|-|-|
 | Value representation | `internal-representation-of-variables.md` | Runtime storage: the `lval`, the `typetable`, and where per-value/type/binding state lives. |
 | String representation | `internal-representation-of-strings.md` | Runtime storage of the `string` payload an `lval` points at. |
-| Table representation | `internal-representation-of-tables.md` | Runtime storage of tables (R194): ordered entries + key→index Go maps (zend_array shape); protocol state as unboxed structs with per-proto descriptors; const tables as one block, two paths. |
-| Function representation | `internal-representation-of-functions.md` | Runtime storage of fn values (R204): one pointer to a closure block (Go's funcval shape); the per-literal descriptor (typeid, capability bitmask, names→positions); the two ABIs — native entry + dynamic trampoline. |
-| Stream representation | `internal-representation-of-streams.md` | Runtime storage of streams (R207): the stream block (state, one-lval peek slot, flags) with generator bodies compiled to state machines; goroutines and range-over-func rejected with full grounds; restart = two stores. |
+| Table representation | `internal-representation-of-tables.md` | Runtime storage of tables (R194): ordered columns + key→index side hash maps (zend_array shape); protocol state unboxed inline after the header, behind an interned applied-set descriptor (R274); const tables as one block, two paths. |
+| Function representation | `internal-representation-of-functions.md` | Runtime storage of fn values (R204): one pointer to a counted closure block (the classic `funcval` shape); the per-literal descriptor, immortal because the literal set is closed at compile time (typeid, capability bitmask, names→positions); the two entries — **native** (the function's own signature) and **uniform** (the one shape every function shares, for calls through an `fn`-typed slot); arguments borrow, returns transfer. |
+| Stream representation | `internal-representation-of-streams.md` | Runtime storage of streams (R207): the stream block (state, one-lval peek slot, flags) with generator bodies compiled to state machines; a task per generator and push iterators both rejected with full grounds; restart = two stores. |
 
 ### Deferred constructs (`deferred-constructs/`)
 

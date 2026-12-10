@@ -346,11 +346,14 @@ is an immutable retained snapshot is restartable.** String producers (`split`,
 `bytes` (the COW capture *is* a snapshot) all restart for free; generator functions remain
 source-dependent, since a generator over a socket cannot promise replay.
 
-The rule's cost is a **keep-alive**: a restartable stream pins its snapshot (the string,
+The rule's cost is a **keep-alive**: a restartable stream holds its snapshot (the string,
 the captured table) for as long as the stream lives. This is ordinary value lifetime, not
-a leak — identical in kind to a closure's deep-`const` capture (functions §2.1) and to a
-string slice borrowing its parent's buffer (string-api §6) — and the escape is the same
-as ever: `collect` the small result and drop the stream.
+a leak — it is identical in kind to a closure's deep-`const` capture (functions §2.1),
+which holds its captured values for exactly as long as the closure exists and for the
+same reason — and the escape is the same as ever: `collect` the small result and drop the
+stream. (This paragraph once reached for a second analogy, a string slice borrowing its
+parent's buffer; string slices no longer borrow, R274.2, so the comparison has lost its
+referent. The closure one carries the point on its own.)
 
 ---
 

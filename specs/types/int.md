@@ -52,8 +52,8 @@ treatment as `typeError` and out-of-bounds access.
 Detecting overflow is cheap: modern CPUs set an overflow flag as part of the arithmetic
 instruction, so the check is a single, almost-always-not-taken conditional branch, which the
 branch predictor renders nearly free in the common case. The only real cost is some inhibited
-optimization (auto-vectorization) in tight numeric loops, which Luna, a garbage-collected,
-green-threaded language, is not optimizing for. For ordinary application code the cost is
+optimization (auto-vectorization) in tight numeric loops, which Luna — a managed,
+green-threaded language — is not optimizing for. For ordinary application code the cost is
 unmeasurable, and the safety is worth far more than the lost cycles. Where wrapping or
 saturation is actually the intended arithmetic, it is available explicitly (§4).
 

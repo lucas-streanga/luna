@@ -148,9 +148,11 @@ defer close(fd);
 ```
 
 `flush` forces any buffered writes out to the external destination; `close` implies it. A file never
-closed explicitly is released by the runtime eventually (the Go collector), a **backstop, not
-a contract**: flush timing and error reporting are only defined through explicit `flush` /
-`close`. The standard handles are never closed and need no `defer`.
+closed explicitly is released when the last reference to the handle goes — a determinate point
+under reference counting rather than whenever a collector gets to it (value-representation §6)
+— but that release is still a **backstop, not a contract**: flush timing and error reporting
+are only defined through explicit `flush` / `close`, because a release path has nowhere to
+report a failed flush to. The standard handles are never closed and need no `defer`.
 
 ## 5. Printing
 
@@ -271,7 +273,7 @@ One table, because the categories were decided elsewhere and io just inherits th
 `std.platform` (landed, R138) exports **`platform`**, a `const` table of
 compile-time-known facts about the target: `platform.lineEnding` (`"\n"` or `"\r\n"`),
 `platform.os`, `platform.arch`, `platform.pathSeparator` — strings for `os`/`arch`,
-the Go vocabulary. Being `const` and comptime-known, its members are legal in
+over a documented vocabulary (R273). Being `const` and comptime-known, its members are legal in
 default-parameter expressions (functions §3.3.1) and fold at compile time — target
 facts, so folding is conditional compilation, not a host leak (std.platform §1). This
 module needs only `lineEnding`.

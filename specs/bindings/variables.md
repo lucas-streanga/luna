@@ -280,20 +280,21 @@ is the only one available.
 ### 4.1 An unused local binding is a compile error (R159)
 
 A local `let`, `var`, or `const` that is **never read** after its declaration is a
-**compile error**. The discard is explicit — `_`, or do not bind. This is not only the
-Go stance adopted on its merits (dead bindings are bugs or noise, and the language
-already refuses silent nonsense); it is **forced by the backend contract**: compiler
-§1.7 rules that a Go compile failure is always a compiler bug, and Go rejects unused
-locals — so Luna either errors at its own level, with its own diagnostic, or the
-emitter must litter silencers to launder dead code through. Erroring aligns the
-semantics and keeps emission honest.
+**compile error**. The discard is explicit — `_`, or do not bind. The ground is **the
+merits, and only the merits**: dead bindings are bugs or noise, and the language already
+refuses silent nonsense. R159 also noted that the backend of the day rejected unused locals,
+so erroring at Luna's level kept the emitter from laundering dead code through silencers —
+that was **corroboration, and it retires with that backend** (R273). The current backend has
+no opinion on unused anything, which is exactly why the rule has to stand on its own: it
+does, and it always did, since this section led with the merits before it reached for the
+alignment.
 
-Two boundaries, both Go's line and both principled: **unused *parameters* are not an
-error** — signature conformance is legitimate (a callback must match its slot,
-functions §3.2; name a parameter `_` when its unuse is the point) — and module-level
-unexported-unused bindings are not an error for alpha (dead-code elimination's
-territory, compiler §5). Unused **imports** are the sibling error, ruled at their home
-(modules §5, R159).
+Two boundaries, both principled: **unused *parameters* are not an error** — signature
+conformance is legitimate (a callback must match its slot, functions §3.2; name a parameter
+`_` when its unuse is the point) — and module-level unexported-unused bindings are not an
+error for alpha (dead-code elimination's territory, compiler §5). Neither boundary depended
+on the backend. Unused **imports** are the sibling error, ruled at their home (modules §5,
+R159).
 
 ---
 
@@ -356,21 +357,31 @@ println(myStream.isConsumed());      // "true"
 println(num) foreach (num in myStream);   // nothing: the stream is consumed
 ```
 
-**References to inline scalars.** The examples above take references to heap-backed values
-(`table`, `stream`), whose `lval` already holds a shared pointer, so a reference just shares
-that pointer. A scalar (`int`, `double`, `bool`) is stored **inline** in its `lval` (there is no
-separate object to point at), so a reference to it is a **pointer to the binding's `lval` slot**
-itself. This needs no special handling and **never allocates**: a `&` reference exists only as
-an argument, calls are **synchronous**, so the caller's frame outlives the call, the callee
-writes through the pointer, and the caller resumes with the new value, exactly as for `&table`.
-A reference cannot outlive the frame by any other route either, because a closure cannot hold
-one: closures capture `const` snapshots only (functions spec §2.1), so the old
-"escaping `use`-capture of a scalar" case, and the boxing it required, **no longer exists**;
-no Luna-level escape analysis and no Go-side box is ever needed for a scalar reference
-(compiler §1.4.1). The reference **shares** the value; it never **moves** it. A scalar is
-copyable, so it is never *taken* (concurrency §2.3, value-representation §2.1): `&` exists
-to mutate a value and give it back, the opposite of a transfer, so `fillInt(&x)` leaves `x`
-holding the new value, never a taken slot.
+**What a reference physically is: a pointer to the binding slot, for every type.** `&x` is a
+pointer to the **binding's `lval` slot**, never a pointer to the payload — and this is uniform
+across scalars and heap-backed values alike, for two reasons that happen to meet. A scalar
+(`int`, `double`, `bool`) is stored **inline** in its `lval`, so there is no separate object
+to point at. And a heap-backed value (`table`) can have its payload **replaced underneath it**:
+a write through `&t` to storage that is currently shared must copy-on-write **split**
+(value-representation §6.1), and the callee has to hand the fresh block back — which only a
+slot pointer can express. A callee holding the old payload pointer would write into storage the
+caller no longer uses. (Earlier drafts of this section described the slot pointer as the
+*scalar* case and had heap-backed references sharing the payload pointer; that was a defect
+independent of any representation change, corrected by R274.)
+
+This needs no special handling and **never allocates**: a `&` reference exists only as an
+argument, calls are **synchronous**, so the caller's frame outlives the call, the callee writes
+through the pointer, and the caller resumes with the new value. A reference cannot outlive the
+frame by any other route either, because a closure cannot hold one: closures capture `const`
+snapshots only (functions spec §2.1), so the old "escaping `use`-capture of a scalar" case, and
+the boxing it required, **no longer exists**. There is therefore no stack-versus-heap question
+to answer and no escape analysis to perform — not because something downstream performs it, but
+because a `&` cannot escape (compiler §1.4.1, §7.1.1).
+
+The reference **shares** the value; it never **moves** it. A scalar is copyable, so it is never
+*taken* (concurrency §2.3, value-representation §2.1): `&` exists to mutate a value and give it
+back, the opposite of a transfer, so `fillInt(&x)` leaves `x` holding the new value, never a
+taken slot.
 
 **References cannot cross a spawn boundary.** A `&` argument may not cross into a spawned task,
 a compile error (concurrency §2.1), because it would share a mutable slot between the spawner

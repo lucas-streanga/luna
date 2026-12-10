@@ -12,12 +12,16 @@ Two commitments shape everything else:
 - **Small surface area.** Keywords are reused across contexts rather than multiplied, and the set of
   built-in types is kept deliberately small. New needs are met by composing existing pieces before
   adding new ones.
-- **Safe by construction.** Luna is garbage collected (via the Go backend's collector) and offers no
-  unsafe API, so memory is never the programmer's concern for correctness. Beyond memory: equality is
-  strict, numeric conversions are explicit, integer overflow panics rather than wrapping, and
-  concurrency shares no mutable state, so data races, silent coercions, and wraparound are closed off
-  by the design, not by discipline. The memory model is fully documented even though it is never
-  something you must manage.
+- **Safe by construction.** Memory is managed for you — by **reference counting**, which the
+  language's own rules make complete: the value graph is acyclic by construction, so there is no
+  cycle collector and no tracing collector behind it (R274) — and Luna offers no unsafe API, so
+  memory is never the programmer's concern for correctness. Beyond memory: equality is strict,
+  numeric conversions are explicit, integer overflow panics rather than wrapping, and concurrency
+  shares no mutable state, so data races, silent coercions, and wraparound are closed off by the
+  design, not by discipline. The memory model is fully documented even though it is never something
+  you must manage — and because counting makes destruction **deterministic**, one part of it is
+  visible on purpose: cleanup happens at a known point, which is what `defer` orders, what releases
+  a file handle promptly, and what lets a `secret` be zeroized when it dies.
 
 ## A taste
 

@@ -74,7 +74,7 @@ The builder's operations are `stringBuilder`'s protocol functions, reached with 
 const stringBuilder = proto {
   identityEquality;                    // builders compare by identity (protocols §5)
 
-  var buf: bytes = bytes();            // ungranted: private, per-table (Go-backed)
+  var buf: bytes = bytes();            // ungranted: private, per-table (runtime-backed)
 
   const get append          = fn (b: @stringBuilder, value: any): self => {};
   const get appendAll       = fn (b: @stringBuilder, items: iterable): self => {};
@@ -210,6 +210,19 @@ return the string *and* reset the builder, transferring the buffer zero-copy). `
   appended to again afterward (the ordinary COW split, tables §4). So the zero-copy path
   `take` existed for is the default: build and drop the builder, and no copy ever
   happens.
+
+**`build()` being O(1) is now load-bearing for the string representation, so neither
+half can be weakened casually** (R274.5). Every other string derives its allocation's
+extent from its byte length, since strings never grow and the representation stores no
+capacity (string-representation §2) — but a builder's buffer **grows geometrically**, so
+the string `build()` hands out has an allocation larger than its length and is the one
+exception to that rule. The implementation must therefore preserve *both* facts at once:
+`build()` stays O(1), and a string block knows how much memory to release. Several
+routes do (string-representation §11 records them and leaves the choice to
+implementation); the one to avoid is an exact-size copy at `build()`, because that makes
+`build()` O(n) and takes R99's second reason above with it. Stated here because this is
+where the guarantee lives, and a later layout change that quietly drops it would reopen
+a closed ruling without appearing to touch it.
 
 ---
 

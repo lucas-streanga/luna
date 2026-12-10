@@ -7,8 +7,7 @@ piece of per-value, per-type, and per-binding state lives.
 
 ## 1. The `lval`
 
-Every variable is an `lval`, logically 16 bytes (the physical Go-hosted layout is 24 bytes,
-§1.1).
+Every variable is an `lval`: **16 bytes, logically and physically** (§1.1).
 
 ```
 struct lval {
@@ -25,109 +24,125 @@ struct lval {
   in the string-inline field (see string-representation, tier-1 inline). Longer
   strings and other managed types (`table`, `stream`) point to their own memory.
 
-Copying a variable copies the `lval` (logically 16 bytes; physically 24 under the Go
-hosting, §1.1) and nothing else. The payload is duplicated only when copy-on-write is
-triggered by a mutation.
+Copying a variable copies the `lval`, 16 bytes, and nothing else — plus, for a managed payload,
+one **increment** of the payload's reference count (§6). The payload is duplicated only when
+copy-on-write is triggered by a mutation.
 
-**Referencing an inline scalar.** A reference (`&`, or a `use`-capture of a `var`,
-variables §5.1) to a heap-backed value shares the `lval`'s pointer, which already names a
-stable object. An inline scalar (`int`, `double`, `bool`) has no separate object, its payload
-*is* the `dataPtr` word, so a reference to it is a **pointer to the binding's `lval` slot**.
-For a synchronous call this needs no allocation (the caller's frame outlives the call); only an
-escaping `use`-capture **boxes** the scalar so binding and closure share one cell. The compiler
-emits a pointer to the binding and defers the stack-vs-heap decision to the Go backend's escape
-analysis, so no Luna-level escape analysis is required (compiler §1.4.1). A reference **shares**
-the slot, it never **moves** it: a scalar is copyable and so is never *taken* (§2.1,
-concurrency §2.3), and references cannot cross a spawn boundary anyway (concurrency §2.1), so a
-referenced or boxed scalar is always confined to one task.
+**A reference is a pointer to the binding slot, for every type** (R274, correcting a
+long-standing error in this section). `&x` (variables §5.1) is always a **pointer to the
+binding's `lval` slot**, never a pointer to the payload — and the reason is copy-on-write, not
+the payload's shape. A write through `&t` to storage whose count exceeds 1 must **split**
+(table-representation §3), producing a fresh block; the callee then has to publish that new
+block back to the caller, and a callee holding only the old storage pointer **physically cannot
+do so**. Only the slot pointer can be repointed. So the rule is uniform: inline scalars need the
+slot because they have no separate object to point at, and heap-backed values need it because
+their object can be replaced underneath them. This section previously said the slot pointer was
+the *scalar* case and heap-backed references shared the payload pointer, which was wrong before
+this ruling and is wrong independently of it; `&` was never safe to implement that way.
 
-### 1.1 Logical model vs. physical layout under Go's GC
+This needs **no allocation and no escape analysis**, and the reason is now structural rather
+than delegated (compiler §1.4.1, §7.1.1): a `&` **cannot escape**. It exists only as an
+argument, it cannot cross a spawn boundary, and a closure cannot hold one (variables §5.1), so
+the slot it names is always a live frame of a caller below it on the same task's stack. There is
+no stack-versus-heap decision to defer to anyone. A reference **shares** the slot, it never
+**moves** it: a scalar is copyable and so is never *taken* (§2.1, concurrency §2.3), so a
+referenced value is always confined to one task.
 
-The struct above is the **logical** model: a 16-byte value whose second word is a
-*discriminated union*, either an inline scalar or a pointer, chosen by the `typeid`. This is
-the right way to think about the value semantically, and it is how a runtime with its **own**
-garbage collector (one that could be taught to read the `typeid`) would physically lay it out.
+### 1.1 Why the single punned word is legal (R274)
 
-The reference implementation, however, **hosts values on Go's garbage collector** (compiler
-spec: generate Go, reuse Go's GC and goroutines). Go's GC is **precise**: for every word of
-every heap object it must decide "is this a pointer to trace?", and it decides this from a
-**static, per-type pointer bitmap** fixed at compile time, **without running any of our code and
-without ever reading our `typeid`**. That single fact forbids the 16-byte layout, and it is
-worth recording precisely so it is not re-attempted:
+The struct above is the layout, logically **and** physically: a 16-byte value whose second word
+is a *discriminated union*, either an inline scalar or a pointer, chosen by the `typeid`. It is
+both the right way to think about the value semantically and the way it is laid out.
 
-- The union's second word would have to be **one Go field** that is *sometimes* a scalar
-  (`int` bits) and *sometimes* a pointer (`*Table`). A Go field has exactly one static
-  pointer-ness. Declared as a traced pointer, the GC follows an integer as an address
-  (corruption); declared as an untraced scalar, the GC fails to trace a live pointer
-  (use-after-free) and cannot relocate it. There is no third choice.
-- The **`typeid` cannot rescue this**, because the GC never consults it. Our tag tells *our*
-  code how to read the word; the GC decides tracing from the static layout at a moment of its
-  choosing, concurrently, with our code not running. A tag helps whoever reads it, and the GC
-  does not read it. (This is exactly why nan-boxing / pointer-tagging works only in a runtime
-  that owns its GC and can teach the collector to read the tag.)
-- The tag also **cannot be hidden inside a payload word**: the scalar word is fully used by
-  64-bit `int`/`double` values (no spare bits), and the pointer word is traced (so stuffing tag
-  bits into it produces a non-canonical pointer the GC mis-follows).
+This was not always available, and the reason it is now is worth stating precisely, because the
+constraint that forbade it was real and the thing that dissolved it is one specific property of
+reference counting. **The question is the same; it is now asked somewhere it can be answered.**
 
-Therefore the **physical Go layout is three separate 8-byte words** (24 bytes): the
-`typeAndFlags`/`typeid` word, an always-scalar (untraced) word for inline payloads, and an
-always-pointer (traced) word for managed payloads. Go may overlap *scalar-with-scalar* and
-*pointer-with-pointer* (the `typeid` disambiguates `int` vs `double`, or `*Table` vs `*Stream`,
-within a word, safely, since the GC treats each class uniformly), but it may **not** overlap
-*scalar-with-pointer*, which is the one union this value fundamentally is. Shrinking the tag
-does not help: each of the three words is independently forced, and Go rounds struct size up to
-an 8-byte multiple regardless.
+A **tracing** collector must decide, for every word of every heap object, "is this a pointer to
+follow?" — and it decides at a moment of its own choosing, concurrently, with our code not
+running, from a static per-type map fixed at compile time. Our `typeid` cannot help, because
+nothing reads it: a tag helps whoever reads it, and a collector scanning on its own schedule does
+not. So the second word would have had to be *one field with one static pointer-ness*, and both
+choices are fatal — traced, the collector follows an integer as an address; untraced, it fails to
+trace a live pointer. There was no third choice, which is why a 16-byte punned word is impossible
+under tracing and why nan-boxing and pointer tagging are the exclusive property of runtimes that
+own their collector.
 
-The 24-byte physical size does not change any semantics in this document (the flags, the
-string-inline field, the `typeid`, copy-on-write, all hold identically); it changes only the
-byte count of the hosted representation. Performance is recovered not by shrinking the value but
-by **static unboxing** (compiler spec): where a value's type is statically known, the compiler
-emits a raw Go primitive (`int64`, `*Table`) and never materializes an `lval` at all, so the
-three-word value appears only at genuinely dynamic sites (`any`, heterogeneous table elements,
-un-narrowed unions). A move to a self-hosted GC (compiler spec, the native-runtime alternative)
-would restore the 16-byte single-word union, at the cost of writing and owning a collector.
+**Reference counting asks the question only at copy and drop sites.** Those are *our* program
+points: the static type is known there, or the `typeid` is in the adjacent word, and our code is
+the thing running. Nothing ever has to interpret the payload word at an arbitrary instant with no
+type context — which was the entire difficulty. So the punned word is sound, and with it
+**NaN-boxing and low-bit pointer tagging become ordinary options** rather than foreclosed ones
+(R170's table below recorded them as "available only where the collector is taught to read the
+tag"; we are now that runtime).
 
-**The escape hatches, pressure-tested (R170).** Every known way around the static bitmap was
-reviewed and fails for a specific, checkable reason — recorded so none is re-attempted
-piecemeal:
+Two things follow for the rest of this document. The 16-byte size changes no semantics here — the
+flags, the string-inline field, the `typeid`, and copy-on-write all hold identically — and
+performance still comes primarily from **static unboxing** (compiler §7.1.1), not from the byte
+count: where a value's type is statically known the compiler emits a raw machine value and never
+materializes an `lval` at all, so the boxed form appears only at genuinely dynamic sites (`any`,
+heterogeneous table elements, un-narrowed unions). What the smaller value buys is that those
+dynamic sites got cheaper, which is a welcome improvement to the paths that were already the
+expensive ones and not a change to the argument.
+
+**The escape hatches, pressure-tested (R170) — recorded history.** Every known way around **Go's
+precise collector** was reviewed, and each failed for a specific, checkable reason. The table is
+kept because the reasoning is still instructive and because it is the record of a question closed
+honestly rather than abandoned. Read it as history: these are the routes around *somebody else's*
+tracing collector, and the verdict below is the one that worked.
 
 | Candidate | Why it fails |
 |-|-|
 | scalars in an `unsafe.Pointer` word | actively fatal, not merely risky: the runtime's `invalidptr` check throws on a non-pointer value in a traced slot — and a `double` whose bit pattern aliases a live span address **silently retains arbitrary objects**, a leak-by-coincidence that never reproduces |
 | pointers in a `uintptr` word | the GC frees the referent under you unless something else holds it; Go's GC being non-moving *today* is explicitly non-contractual |
-| NaN-boxing / low-bit pointer tagging | the LuaJIT/JSC classics are the two rows above in costume: they work only where the collector is taught to read the tag — which is the fork (below) |
+| NaN-boxing / low-bit pointer tagging | the LuaJIT/JSC classics are the two rows above in costume: they work only where the collector is taught to read the tag — which is the fork (below), and which **R274 settled by not having a collector to teach**: counting reads the tag at drop sites, so both techniques are now available (above) |
 | Go's own `any` interface value | *is* a 16-byte tagged union, but its payload word is always a pointer (Go ≥ 1.4): every stored `int`/`double` **allocates and boxes** (bar the runtime's 0..255 cache) — an allocation plus a pointer chase per scalar, catastrophic for numeric-heavy dynamic slots; and 48 bits of `typeid` plus flags plus the string-inline field do not fit a Go type word |
 | handle/slab indirection (payload word = index into a GC-visible slab) | GC-sound at 16 bytes, but the slab pins everything it holds: freeing slots requires tracking liveness yourself — a memory manager built to avoid a memory manager, plus a double-hop on every read |
 | off-heap memory (cgo / mmap) | pointers from off-heap into the Go heap are invisible to the GC — forbidden without handles (row above), with cgo overhead throughout |
 
-**Two legal recoveries, beyond static unboxing** (both stock Go, both emitter-level):
+**Homogeneous storage specialization for tables survives, and its argument gets simpler.** This
+recovery was never about the collector's bitmap; it is about a *per-slot* problem vanishing when a
+whole array is provably one class, and the sites that cite it cite it for that (table-representation
+§1.2, §1.3). A list whose elements are all inline scalars is stored as **pointer-free** parallel
+words — 8 bytes per element for a monotyped numeric list, one header serving all — and list-ness
+and element type are maintained O(1) facts (tables §2.2), with Amendment A the compile-time
+version of the same idea. What changes is *what the specialization buys*, and both halves are now
+cleaner:
 
-- **The traced word goes first.** The physical field order is `{dataPtr, scalar, typeAndFlags}`
-  (the §1 struct is the *logical* model; physical order is the emitter's), so the type's
-  `ptrdata` is 8: the GC scans **one word in three** and the scan metadata is minimal. 24 bytes
-  is also an exact Go size class, so boxed singles waste nothing.
-- **Homogeneous storage specialization for tables.** The maybe-pointer union is a *per-slot*
-  problem, and it vanishes when a whole array is provably one class: a list whose elements are
-  all inline scalars can be stored as **noscan** parallel words (16 bytes per element; 8 for a
-  monotyped numeric list, one header serving all) with **zero** GC scanning — where bulk data
-  actually lives, this *beats* the 16-byte C layout. List-ness and element type are maintained
-  O(1) facts (tables §2.2), Amendment A is the compile-time version of the same idea, and
-  genuinely mixed tables fall back to `[]lval` at 24. The honest residue: heterogeneous dynamic
-  arrays fit 2.67 `lval`s per cache line instead of 4, paid only on data that is actually mixed.
+- **Teardown is one deallocation.** A pointer-free block holds nothing counted, so freeing it
+  costs **no per-element count traffic** — nothing to decrement, nothing to walk — and copying
+  it is a `memcpy`. This replaces the old "zero GC scanning" claim with a stronger one: scanning
+  was work the collector did on its schedule, where this is work that does not exist.
+- **The density win narrows to the case that mattered.** A mixed column is now 16 bytes per
+  element, the same as a specialized scalar column, so the specialization no longer buys
+  anything for a merely heterogeneous array. What it still buys, and is the reason it exists, is
+  **halving** a monotyped numeric list to 8 bytes per element — which is where bulk data
+  actually lives.
 
-**The fork, scoped and declined (R170).** The pinned Go toolchain makes patching the GC
-*possible*, and a conditional-pointer slot is what the 16-byte union needs — but it is not one
-function: it permeates the per-type `gcdata` bitmaps and the `typePointers` scan iterator,
-`scanobject`, **the write barrier** (emitted unconditionally on pointer stores today; a tagged
-slot needs a *conditional* barrier, which is compiler codegen, not runtime code), stack scanning
-and liveness maps, and the span classes. That is a permanent fork of the hottest,
-most safety-critical code in Go, rebased every release, and it damages two recorded premises:
-"the backend is Go source handed to the Go toolchain" (compiler §0) and the determinism that
-R149's cache keying leans on. The verdict: **forking the GC is the self-hosted runtime on an
-installment plan** — the moment this project owns the collector's invariants, it owns a
-collector. Declined now; reserved, deliberately, beside the string refcount-completeness theorem
-(string-representation §11.1, R169) for a future self-hosted backend, which would take the
-16-byte union and string refcounting together.
+**The honest residue R170 recorded is gone.** It read: heterogeneous dynamic arrays fit fewer
+`lval`s per cache line than specialized ones, "paid only on data that is actually mixed." With
+the union restored there is no such penalty — a mixed array has the same per-element width as a
+specialized one. A recorded cost that disappears is worth noting as such, so nobody looks for it
+later.
+
+**The verdict that was drawn (R170, resolved by R273/R274).** R170 scoped and declined forking a
+host collector to get the conditional-pointer slot the 16-byte union needs, on the ground that the
+fork permeates the hottest and most safety-critical code in a language we did not own — the
+per-type bitmaps, the scan iterator, the write barrier, stack scanning and liveness maps, the
+span classes — rebased every release, and damaging both the "hand the backend to someone else's
+toolchain" premise and the determinism R149's cache keying leans on. Its verdict was:
+
+> **forking the GC is the self-hosted runtime on an installment plan** — the moment this project
+> owns the collector's invariants, it owns a collector. Declined now; reserved, deliberately,
+> beside the string refcount-completeness theorem (string-representation §11.1, R169) for a
+> future self-hosted backend, which would take the 16-byte union and string refcounting together.
+
+**R273 and R274 are that reservation being drawn** — as a package, of exactly those two things,
+in the order this section predicted. The reasoning holds up in hindsight in the way that matters:
+the alternative it declined was not "a smaller value," it was "a collector," and it declined to
+buy a collector on credit. Buying one outright, with the string theorem adopted in the same
+ruling (string-representation §11.1) rather than left reserved, is the cheaper purchase and the
+one that was always the real option.
 
 ---
 
@@ -455,45 +470,128 @@ spec.
 
 ---
 
-## 6. Memory management
+## 6. Memory management: reference counting, and nothing behind it
 
-`lval`s are collected by the Go garbage collector. Types that own internal
-allocations, `string`, `table`, `stream`, free those allocations when collected.
-An error is likewise a reference value: `dataPtr` points to a heap-allocated error
-instance (its own layout, not a table), traced by the GC like any other, with any
-managed-type fields it holds released through their own collection. Because ordinary
-copies only duplicate the `lval`, and payloads are shared until COW, a
-value's managed memory has a single owner responsible for release at collection time.
+**Every managed payload carries a reference count** (R274). Copying an `lval` whose payload is
+managed increments it; dropping one decrements it; reaching zero frees the payload and
+decrements whatever it referenced in turn. Types that own internal allocations — `string`,
+`table`, `stream` — free them at that point. An error is likewise a counted value: `dataPtr`
+points to a counted error block (its own layout, not a table), and the managed fields it holds
+are released through their own counts. Because an ordinary copy duplicates only the `lval`, and
+payloads stay shared until a write splits them, a payload's release point is exactly the moment
+its last holder lets go.
 
-### 6.1 Copy-on-write sharing bookkeeping is non-atomic
+**Reference counting is the only collector.** There is no tracing collector behind it, no cycle
+collector beside it, and no backup GC. That is a strong claim and it rests on a theorem rather
+than on hope.
 
-Copy-on-write needs to know, at each mutation, whether a table's storage is currently
-**shared** (so a write must split it) or **sole-owned** (so a write may proceed in place).
-This is tracked with the runtime's own per-table sharing bookkeeping (a reference count or
-shared flag maintained on alias, copy, and drop), **separate from** Go's GC, which is a
-tracing collector and exposes no such count.
+**R274.1 — the value graph is acyclic by construction.** Three independent mechanisms each
+forbid a cycle, and any one of them would be enough for the values it covers:
 
-**This bookkeeping is non-atomic**, ordinary integer increments and decrements, no locks, no
-atomic operations, because the concurrency copy discipline guarantees a mutable table is never
-shared across tasks (concurrency spec §2):
+1. **Copy-on-write generation ordering.** A write to storage whose count exceeds 1 **splits**
+   it (table-representation §3). So closing a cycle is impossible by construction: to make X
+   reference something that references X, X must be reachable from two places, which means X is
+   aliased, which forces the split — and the fresh storage the writer gets points at the *old*
+   generation. **Storage only ever references storage that existed before it.** The ordering is
+   the invariant; the count is just how the runtime notices.
+2. **Snapshot-at-creation.** A capture is a deep-`const` snapshot taken at creation (functions
+   §2.1), so a closure's edges point only at values that predate it. Three language rules
+   reinforce this rather than merely coexisting with it: there are **no stateful closures** (an
+   explicit non-goal, which deletes the ML/Scheme cycle vector of a mutable cell captured by a
+   closure stored in that cell); module bindings are **referenced, not captured** (R262), so
+   recursion goes through an immortal slot instead of a self-edge; and local recursion is
+   impossible for the same reason.
+3. **Transfer linearity.** Stream composition **transfers** the upstream and marks the source
+   *taken* (concurrency §2.3), and a taken handle cannot be re-transferred, so a pipeline is a
+   chain and never a ring.
 
-- A spawned task receives a **deep copy** of its mutable table arguments and captures, so each
-  task's mutable tables (and their sharing counts) are its own.
-- A **`const`** table is shared by reference, but it is deeply immutable and never split, so it
-  carries **no** sharing count to contend on (COW never triggers on a `const` table). Const
-  sharing therefore does not reintroduce a shared mutable count.
-- A task's result **transfers** to its awaiter as a clean single-owner handoff (concurrency
-  spec §2.2, §6): ownership passes from one task to another, never held live by both.
+Two worked cases, both of which exist because something else in the design cites this theorem:
 
-So every mutable table is **sole-owned by exactly one task at every instant**, and its sharing
-count is only ever touched by that one task, single-threaded, so plain non-atomic arithmetic is
-correct. The only synchronization in the whole table / COW / sharing-count machinery lives at
-the spawn-copy-in and result-move-out **boundaries** (handled by the concurrency layer), and it
-is on the **ownership handoff**, not on the count. The runtime interiors, refcounting, COW
-splits, list-ness tracking, table representation switching, are ordinary single-threaded code.
+- **The error `previous` chain** (errors spec, R276) is the one place the design deliberately
+  builds a chain of heap edges, and it is covered by **mechanism 1**: attaching to an error whose
+  count exceeds 1 splits it, so the chain is generation-ordered like any other storage and cannot
+  close. R276's cleanup drain cites this theorem for its termination, so the case is named here
+  rather than left to be re-derived.
+- **`&` creates no heap edge at all.** A reference is a pointer to a binding slot (§1.1), it
+  exists only as an argument, it cannot cross a spawn boundary, and no closure can hold one
+  (variables §5.1) — so it is never part of the value graph and never needs counting.
 
-**The contract that preserves this**: the spawn-boundary copy must be **transitively deep for
-mutable data**, a shallow copy that left a nested *mutable* sub-table aliased across the
-boundary would create a cross-task shared count and reintroduce the need for atomics. Const
-sub-tables may stay shared (they carry no count); mutable sub-tables must be copied. Given that,
-no sharing count is ever reachable from two tasks, and COW stays lock-free and atomic-free.
+**Strings are the same theorem, and it is adopted rather than reserved.** The
+refcount-completeness theorem for strings (string-representation §11.1, R169) was recorded as
+true and declined; R274 adopts it, and R274.2/R274.5 strengthen it to the degenerate case — with
+no borrowed tier and a fused block, a string has **no heap edges at all**, so its acyclicity is
+not an argument but an absence.
+
+**The one exception is the channel**, whose buffer can be made to reference a handle to its own
+channel; R277 breaks it with a rule rather than a collector (the buffer drains when the receive
+stream dies).
+
+### 6.1 One count, two duties: sharing and lifetime
+
+Copy-on-write needs to know, at each mutation, whether a table's storage is **shared** (so a
+write must split it) or **sole-owned** (so a write may proceed in place). Lifetime needs to know
+when the last holder has let go. **These are one count** (R274), and merging them is what makes
+the asymmetry below invert.
+
+**The count is atomic for every non-immortal value.** The reason is narrow and decisive:
+immutable values — `const` tables, strings — are exactly the values safe to share *by reference*
+across tasks (concurrency §2.1), so two tasks can hold the same payload and either may be the
+one to drop it last. Which task frees a shared `const` is not known in advance, so the count
+must be safe to adjust from both. Atomicity is chosen **for simplicity, and the cost is
+accepted**, not mitigated away:
+
+- The cost is real and was written down before it was incurred (string-representation §11.1): an
+  increment and decrement on **every `lval` copy and drop**, the most frequent operation in the
+  runtime, *and* cross-core contention on every shared hot value.
+- It is accepted because the contention is **purchasable later and per-object**, by techniques
+  that need no language rules — aggressive immortalization, count elision for scope-local pairs
+  that provably do not escape, biased reference counting, a copy-instead-of-share threshold for
+  small strings. The semantic complexity of the non-atomic alternative is **not** purchasable
+  later: it would have to be in the language from the start. Simplicity now, measurement later,
+  in that order and on the record.
+
+**The immortal class is uncounted**, enumerated, and closed: module-level `const`s (module scope
+admits only `const`), comptime-folded values, and capabilities (zero-data). These are never
+freed, so they need no count, and they are also most of what gets shared across tasks — which
+makes immortalization the mitigation that actually reaches the contention case.
+
+**The regression to price, stated as one fact.** A `const` built at **run time** — every `const
+snapshot = original`, every deep-`const` capture, every `const` shared across a spawn boundary —
+was previously **count-free** and is now **atomically counted**. It still needs no COW
+discriminator, being deeply immutable and never split; it needs a lifetime count, and merging the
+two counts is exactly what makes the previously-free case cost something. So "cross-task `const`
+sharing is free" becomes "costs two atomics." This is both R274's largest performance regression
+*and* its central justification — `const` sharing by reference is **why** the counts must be
+atomic at all — which is why it is one fact and not two.
+
+**The failure asymmetry inverts, so the count is signed and saturation is sticky.** Under a
+tracing collector the count was only a COW discriminator, and both failure directions were
+survivable: an overcount meant a spurious split, and saturation degraded to exactly the sticky
+always-shared behavior — safe (R200). Now the count **is** the lifetime authority:
+
+- An **overcount leaks**, and saturation leaks, so saturation must be **sticky and must never
+  wrap**. R200 recorded that as a safety extreme; it is now a soundness requirement.
+- An **undercount is a use-after-free**, which is the direction that forces the other guard: the
+  count is **signed**, so an over-release goes 0 → −1 and is trappable. An unsigned count would
+  go 0 → a huge positive value and the object would silently never die, indistinguishable from a
+  live one.
+
+One signed range check therefore catches both ends. The sign bit costs one bit of a field with a
+billion of headroom, and the choice is forward-compatible with biased reference counting, whose
+shared counter is signed by construction. R200's flag word keeps its shape (table-representation
+§1.4); the share field is reinterpreted as **signed**.
+
+**What replaces the withdrawn margin is the host language.** R200's "when in doubt, count high"
+license is gone, and the discipline that takes its place is structural rather than advisory: a
+count whose only decrementer is a destructor makes pairing an invariant of the type rather than a
+code-review item, and a thread-safety marker on the non-atomic interiors makes the
+single-task discipline a **compile error** instead of a convention. The margin moved from the
+arithmetic to the compiler.
+
+**The contract that keeps the interiors single-threaded**: the spawn-boundary copy must be
+**transitively deep for mutable data** (concurrency §2). A shallow copy that left a nested
+*mutable* sub-table aliased across the boundary would put a COW split, hole bookkeeping, and
+index maintenance in two tasks at once — none of which is atomic, and none of which needs to be
+given this contract. Const sub-tables may stay shared, which is precisely the case the atomic
+count pays for. So the division is: **the lifetime count is atomic; everything else in the
+runtime interior is sole-owned and plain.**

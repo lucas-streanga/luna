@@ -36,7 +36,8 @@ export const datetime = proto {
 - **Representation: two integer members plus the zone — about 24 bytes of protocol
   state, heap-backed like any table's** (the same size PHP lands on; a datetime is a
   protocol table, not an inline scalar). Seconds-since-epoch and nanosecond-of-second
-  (the Go model) — full historical and future range with exact nanosecond precision. A single `duration`-since-epoch was rejected:
+  (the model Go and most modern time libraries settled on) — full historical and future range
+  with exact nanosecond precision. A single `duration`-since-epoch was rejected:
   int64 nanoseconds spans only 1678–2262, which amputates historical dates. `duration`
   stays the *arithmetic* currency (§5) without being the storage.
 - **All three members are `get`-granted and `set`-less**: readable, immutable, and —
@@ -78,8 +79,9 @@ export const utc = offset(seconds(0));                          // the zero offs
   `isFixed`. The trap to know: ISO 8601 text carries *offsets*, never zones, so parsed
   datetimes (§3) hold fixed-offset zones — calendar arithmetic on them is exact but
   DST-blind. `withZone` (§6) is the upgrade path.
-- **The tzdb is bundled with the runtime** (the Go backend's `time/tzdata` embeds the
-  IANA database, so this is nearly free). Consequence: `zone` is **pure and
+- **The tzdb is bundled with the runtime** — an embedded IANA database. The *bundling* is the
+  commitment; which library supplies the tables is not, and R273 substituted one for another
+  without touching anything here. Consequence: `zone` is **pure and
   comptime-eligible** — `const chicago = zone('America/Chicago')` folds at build time,
   and a typo'd id is a *compile-time* error on the const path. Deterministic,
   portable, same-source-runs-or-compiles; staleness is accepted and refreshed with

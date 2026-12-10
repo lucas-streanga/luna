@@ -9,8 +9,8 @@ table of compile-time-known facts about the **target**.
 
 ```luna
 export const platform = [
-  'os'            => 'linux',      // Go's GOOS vocabulary: 'linux', 'darwin', 'windows', ...
-  'arch'          => 'x86-64',     // 'x86-64', 'arm64', ...
+  'os'            => 'linux',      // documented vocabulary: 'linux', 'darwin', 'windows', ...
+  'arch'          => 'amd64',      // 'amd64', 'arm64', ...
   'lineEnding'    => "\n",         // "\r\n" on windows
   'pathSeparator' => '/',
 ];
@@ -37,12 +37,21 @@ per-build inputs, so they are eligible, and there is nothing to gate.
 
 ## 2. `os` and `arch` are strings, not enums
 
-The Go vocabulary (`GOOS`/`GOARCH`), by ruling (R138): an exhaustive `match` over an
-`os` **enum** would break on every toolchain release that adds a target — the
-enum-growth hazard the timezone enum was rejected for (R133), arriving here through
-slow growth rather than volatility. Strings grow silently, comparisons stay simple
-(`platform.os == 'linux'`), and the canonical vocabulary is documented rather than
-enforced. Match with a wildcard arm, as one should against an open set.
+**Strings, by ruling (R138), over the `GOOS`/`GOARCH` vocabulary, now frozen as our own
+documented spelling (R273).** The load-bearing half is that these are **strings with a
+wildcard arm, never an enum**: an exhaustive `match` over an `os` enum would break on every
+release that adds a target — the enum-growth hazard the timezone enum was rejected for
+(R133), arriving here through slow growth rather than volatility. Strings grow silently,
+comparisons stay simple (`platform.os == 'linux'`), and the canonical vocabulary is
+documented rather than enforced. Match with a wildcard arm, as one should against an open set.
+
+R138 chose the `GOOS`/`GOARCH` names because they were canonical and free. The first reason
+survives the change of toolchain and the second does not, so the vocabulary is now **ours,
+documented here, and deliberately unchanged**: churning a user-visible string value would
+cost every existing comparison for no gain. It is also precisely because of the
+strings-not-enums half that the target set can grow or change without any `match` in
+existence noticing. The ruled targets are `amd64` and `arm64` (compiler §0, §1.8); the
+vocabulary admits the names of targets we do not have.
 
 ## 3. Why a module and not an ambient global
 
@@ -58,9 +67,10 @@ namespace — pollution-free by construction.
 
 - **`isValidPath`** — the deferral chain (io → filesystem → platform) terminates
   (R138): it is **`std.filesystem`'s export** (it is a path thing), its body
-  comptime-branches on `platform.os`, and for the sole current target
-  (`linux-x86-64`, compiler §0) the rule is minimal and real: **nonempty, no NUL
-  byte, at most 4096 bytes**. Other targets add branches when they land.
+  comptime-branches on `platform.os`, and for `linux` — both ruled targets, since the
+  rule is an OS question and not an architecture one (compiler §0) — it is minimal and
+  real: **nonempty, no NUL byte, at most 4096 bytes**. Other operating systems add
+  branches when they land.
 - **errno portability** (io-errors §4) — stays where it is; it is io-errors' own
   question and nothing here forces it.
 

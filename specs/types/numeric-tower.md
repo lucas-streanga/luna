@@ -124,11 +124,12 @@ and `uint` cover ordinary integers. A **fixed** wide integer (`int128`) is a *po
 type* (method syntax), not committed and not built-in, since it is rarely needed and `decimal` and the
 64-bit integers cover the common cases.
 
-The backend mapping is recorded (compiler §7.5, R163/R164): the shared internal bignum is
-`big.Int`, `rational` is backed by `big.Rat` nearly wholesale, `decimal` is a thin
-`{unscaled, scale}` struct over `big.Int` (`big.Float` is arbitrary-precision *binary* — a
-semantic mismatch, never used), and `complex` is Go's native `complex128`, boxed. None of the
-machinery is written from scratch.
+The backend mapping is recorded (compiler §7.5, R163/R164): the shared internal bignum is a
+**pure-Rust arbitrary-precision integer** — pure by requirement, not by convenience, since
+comptime folds and the build cache need the same bits on every host — `rational` is that
+bignum in normalized fraction form, `decimal` is a thin `{unscaled, scale}` struct over the
+same bignum (an arbitrary-precision *binary* float is a semantic mismatch and is never used),
+and `complex` is a boxed `complex128`. Little of this machinery is written from scratch.
 
 ---
 
@@ -328,5 +329,5 @@ Nothing here is open: three questions are resolved, and the two remainders are
   permanently (the `complex` spec exists, complex.md). A `float`-component complex is an
   array-storage optimization for an audience Luna does not serve, exact-component complex
   (Gaussian rationals) has no practical audience, and there is no parameterization
-  mechanism to express either. One component type also makes the backend Go's native
-  `complex128`, boxed — the cheapest tower member to deliver.)*
+  mechanism to express either. One component type also keeps the representation a boxed
+  `complex128` — the cheapest tower member to deliver.)*

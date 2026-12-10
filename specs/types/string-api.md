@@ -2,11 +2,21 @@
 
 The `string` function catalogue — the public surface. The type itself (immutability
 and binding, the units doctrine, the no-concat rule, interpolation and the escape
-table) is **string** (its own document, R227); the internal layout (inline vs.
-descriptor, borrowed slices, UTF-8 validity) is in string-representation and is not
-visible here except through performance notes.
+table) is **string** (its own document, R227); the internal layout (inline vs. the
+string block, UTF-8 validity) is in string-representation and is not visible here
+except through performance notes.
 
-The API is implemented in Go and exposed virtually, but to the programmer every entry
+**One representation fact leaks into those notes and must be read before the
+complexities below: slicing copies** (R274.2, string-representation §7). There is no
+borrowed tier — every string owns its bytes — so `slice` and everything built on it
+allocate and copy, **O(n) in the length of the result** rather than O(1). Two bounds on
+what that costs, both of which this catalogue relies on: a result **at or under 8 bytes
+is inline and allocates nothing**, which covers most delimiters, fields, and short
+tokens; and **streaming sources never borrowed in the first place**, so `lines(fd)` and
+its family are unaffected (io §6). What regressed is taking many pieces of a large
+*in-memory* string.
+
+The API is implemented in the runtime and exposed virtually, but to the programmer every entry
 below behaves like an ordinary function reachable through UFCS: `str.trim()` and
 `trim(str)` are the same call.
 
@@ -222,10 +232,12 @@ const slice = fn (str: string, offset: nat, length: nat? = null): string => {};
 A substring beginning at byte `offset` for `length` bytes; **`null` means "to the
 end"**, the default (the `finalGlue` pattern, §8 — absence spelled as absence; the
 former `length <= 0` sentinel is retired, R228: a negative *computed* length silently
-returned the whole tail, the silent-wrong-value shape). O(1): the result borrows the
-parent's buffer (string-representation §7), so a
-small slice pins its parent until `copy`d. Both `offset` and `offset + length` must
-land on codepoint boundaries, or it panics (`stringBoundaryError`, errors §2, R228).
+returned the whole tail, the silent-wrong-value shape). **O(n) in `length`**: the result
+owns its bytes (string-representation §7, R274.2), so it allocates and copies — except
+at or under 8 bytes, where it is inline and allocates nothing. It does **not** pin its
+parent, and `copy` on the result is a no-op; the retention hazard this entry once
+carried is gone. Both `offset` and `offset + length` must land on codepoint boundaries,
+or it panics (`stringBoundaryError`, errors §2, R228).
 
 #### isCodepointBoundary()
 ```luna
@@ -244,7 +256,8 @@ const before = fn (str: string, sep: string): string => {};     // up to the fir
 const after = fn (str: string, sep: string): string => {};       // after the first sep, or ""
 const between = fn (str: string, open: string, close: string): string => {};
 ```
-Convenience extractors over `indexOf` + `slice`. All borrow. An empty `sep` follows
+Convenience extractors over `indexOf` + `slice`, and they inherit its cost: each
+allocates and copies its result, or is inline at or under 8 bytes (R274.2). An empty `sep` follows
 `indexOf`'s rule (§5): found at offset 0, so `before(s, "")` is `""` and
 `after(s, "")` is `s` — determinate, not banned (only the every-match operations
 refuse `""`, §5).
@@ -255,8 +268,10 @@ const trim = fn (str: string, cutset: string = whitespace): string => {};
 const trimStart = fn (str: string, cutset: string = whitespace): string => {};
 const trimEnd = fn (str: string, cutset: string = whitespace): string => {};
 ```
-Remove leading/trailing characters in `cutset` (default: Unicode whitespace). The
-result borrows.
+Remove leading/trailing characters in `cutset` (default: Unicode whitespace). **O(n) in
+the length of the result**, which the trim family pays more visibly than most: trimming
+a few bytes off a large string once returned a borrowed view in O(1) and now copies
+everything that remains (R274.2). Where that matters, trim once rather than repeatedly.
 
 #### padStart() · padEnd()
 ```luna
@@ -316,15 +331,22 @@ Split on a `string` separator, or into fixed-width chunks of `int` bytes (the un
 replaces an overload). `limit > 0` caps the number of pieces, the last holding the
 remainder. An empty `sep`, or an `int` chunk width `<= 0` (a zero-byte step), panics
 (`emptyNeedle`, §5 — the every-match ban; the diagnostic points at `graphemes()` /
-`codepoints()` / `bytes()` for per-unit splitting). Pieces
-borrow.
+`codepoints()` / `bytes()` for per-unit splitting). **Each piece owns its bytes**, so
+splitting an in-memory string of total length n costs O(n) in copying and one
+allocation per piece over 8 bytes (R274.2). Short fields — the common case for
+delimited data — are inline and allocate nothing.
 
 #### lines()
 ```luna
 const lines = fn (str: string): stream => {};
 ```
 Split on line boundaries (`\n`, `\r\n`, and Unicode line breaks), terminators removed.
-Pieces borrow.
+**Each line owns its bytes** (R274.2), so this is the entry where the slicing cost is
+most likely to be felt: line-processing a large in-memory string allocates per line
+above 8 bytes. The streaming form has **no such cost to pay** — `lines(fd)` reads from a
+descriptor and always materialized each line (io §6) — so the idiomatic large-input path
+is unchanged, and reaching for it is the answer when the in-memory form is too
+expensive.
 
 #### join()
 ```luna
@@ -342,8 +364,19 @@ concatenation loop is O(n^2), string-representation §10).
 
 ## 9. UTF-8 views
 
-Each returns a **stream** of borrowed slices (or inline strings for ASCII), one element
-per unit — `collect()` retains a list (§1). None allocate per element for ASCII input.
+Each returns a **stream**, one element per unit — `collect()` retains a list (§1). Every
+element **owns its bytes** (R274.2), and the allocation question is settled by the
+element's size against the 8-byte inline tier, which is better news than it sounds:
+
+- **`codepoints()` allocates nothing, for any input.** A Unicode scalar value is at most
+  4 UTF-8 bytes, so every element is inline. The older claim — allocation-free for ASCII
+  only — was needlessly pessimistic (string-representation §9).
+- **`graphemes()` / `characters()` allocates only for clusters over 8 bytes.** ASCII,
+  Latin-with-combining, and single CJK clusters are inline; long ZWJ emoji sequences are
+  not. This is the one view that genuinely costs more than it used to, and it is the
+  right place to pay — grapheme iteration already does break-table lookups per element.
+- **`bytes()` is unaffected**: its elements are `byte` scalars, not strings, so there is
+  nothing to allocate or borrow either way.
 
 #### bytes() · toBytes()
 ```luna
@@ -443,7 +476,10 @@ in the presence of interior NULs, which is the whole reason `cStringLength` exis
 - **`slice` unit: confirmed** — byte-offset, boundary-validated (`stringBoundaryError`,
   a leaf in errors §2's panic tree since R228; the §6 cite previously pointed at §10,
   C-string interop, and the type was defined nowhere), no `graphemeSlice`; the probe
-  form `isCodepointBoundary` completes the hard/soft pair (§6).
+  form `isCodepointBoundary` completes the hard/soft pair (§6). **Its *unit* is
+  confirmed; its *cost model* is amended** by R274.2 — O(n) rather than O(1), the result
+  owning its bytes — which changes no signature and no rule here, only what §6 says
+  about the price. R228's and R229's decisions all stand as made.
 - **Error vs. sentinel: resolved — the three channels** (§1). A miss is an answer:
   `null`, typed `T?` (`indexOf: nat?`; the type-system ground: `undefined` is
   unspellable in a return type, so undefined-returners degrade to `any` — `keyOf`,

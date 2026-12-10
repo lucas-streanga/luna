@@ -13,9 +13,10 @@ The placement is ruled (R187). The `bytes` *type* stays built-in with its univer
 (indexing, `slice`, `toList` — bytes spec); this module holds the **domain** functions, because
 endianness is an *encoding* concern, not a property of the buffer, and six rare functions are a
 domain library, not core surface — the std.math precedent (pure functions over built-in types,
-importing pulls only what is used, R141). The module name is the backend's own: Go's
-`encoding/binary` is precisely this surface, the same mirror that placed std.exec against
-`os/exec` (R172).
+importing pulls only what is used, R141). The module name follows an established precedent:
+Go's `encoding/binary` is precisely this surface, the same mirror that placed std.exec
+against `os/exec` (R172) — a naming convention borrowed on its merits, not inherited from a
+backend.
 
 ## 1. The `endian` type
 

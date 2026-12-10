@@ -1,7 +1,7 @@
 # Concurrency
 
 Concurrency operates on **tasks**. A task is Luna's unit of concurrent work, implemented as a green thread: lightweight, scheduled by the always-present
-runtime (goroutines under the hood, compiler spec §7.3). Concurrency is built on three pieces, a
+runtime (Luna's own scheduler, compiler spec §7.3). Concurrency is built on three pieces, a
 **`spawn`** that starts a task, a **`promise`** that stands for its future result, and an
 **`await`** that collapses a promise to a value, and on one architectural decision that makes it
 safe: **a task shares no mutable state.** Everything crossing a spawn boundary is copied, except
@@ -57,13 +57,17 @@ So a task's inputs are an isolated copy, and there is **no shared mutable state*
 between a task and its spawner. That is the whole safety story: no shared mutable state means no
 data races on Luna values, with no locks and no coloring.
 
-This same guarantee pays off inside the runtime: because a mutable table is sole-owned by one task
-at every instant, its copy-on-write sharing count is only ever touched single-threaded, so
-copy-on-write refcounting is **non-atomic** (value-representation §6.1). The copy discipline
-localizes all concurrency to the spawn and await boundaries, leaving the runtime interiors
-(refcounting, COW splits, table bookkeeping) as ordinary single-threaded code. The contract that
-sustains this is that the boundary copy is **transitively deep for mutable data** (const sub-tables
-may stay shared, since they carry no count).
+This same guarantee pays off inside the runtime, though **not** by making the counts non-atomic:
+reference counts are **atomic for every non-immortal value** (value-representation §6, R274),
+because `const` is shared across tasks by reference and a shared count must be safe to adjust from
+either side. What sole-ownership buys instead is that every *other* interior operation stays
+single-threaded: a mutable table's **copy-on-write split**, its hole and length bookkeeping, and
+its index maintenance are all performed by the one task that owns it, so none of them needs a lock
+or an atomic — only the lifetime count does. That division is load-bearing and stated again where
+the layout depends on it (table-representation §1.4): **the count must be atomic and the rest must
+not**, and sole ownership is what makes the second half safe. The contract that sustains it is
+that the boundary copy is **transitively deep for mutable data** (const sub-tables may stay
+shared, since sharing them is exactly what the atomic count makes sound).
 
 ### 2.1 The crossing taxonomy
 
@@ -145,7 +149,7 @@ principle as constraint enforcement, which follows the **value**, not the bindin
 - **Set synchronously at spawn, on the spawner's thread, before the task runs.** The mark is written
   once, at the spawn point, then only read afterward (write-once-then-read-only), so the spawner's
   panic-checks and the task's ownership never race and **no atomic is needed**, the same discipline
-  that lets the eager copy skip atomic refcounting (§2).
+  that keeps every interior operation besides the lifetime count single-threaded (§2).
 - **Using a taken value panics** (**`useAfterTaken`**, errors §2, R222), immediately, on any
   access through any alias. This is **distinct from consumed** by panic type, no longer by
   behavior (R222): a *consumed* stream panics on **re-consumption** too (`useAfterConsumed`,
@@ -398,7 +402,7 @@ const receiveTimeout = fn (rx: stream, d: duration): any! => {};   // next eleme
 caller always unblocks when the timer wins. The loser is cancelled
 runtime-initiated and cooperatively delivered (§6.1): it stops at its **next
 suspension point** — and a suspension-point-free compute loop has none, so it runs
-until it reaches one (§7's accepted cost; the Go backend cannot kill, R120). The
+until it reaches one (§7's accepted cost; killing is foreclosed by the model, R120). The
 mitigation is the existing discipline: yield points, `sleep(seconds(0))` being the
 portable one (std.time §5). This is the one place Luna is honestly weaker than BEAM,
 whose process isolation buys unconditional kill; the trade was made knowingly
@@ -511,13 +515,18 @@ impossible**, not merely discouraged:
   initialization, so a read is never a hidden write), stateful values (streams, builders) transfer
   sole ownership (enforced by the taken state, §2.3), capabilities are immutable, promises are
   confined, and `&` references cannot cross. This rests on the **copy discipline, not on locking**:
-  because every task's mutable data is sole-owned, copy-on-write refcounts are touched
-  single-threaded and are **non-atomic** (§2, value-representation §6.1). The only cross-task
-  sharing is **frozen `const`s**, which are immutable and carry **no refcount** (§2), so they are
-  safe to read concurrently with no synchronization. The one runtime obligation is therefore that
-  the **spawn and await boundaries act as synchronization points** (where the eager copy and the
-  taken mark, §2.3, are established); the runtime interiors need no atomic refcounting or
-  locks.
+  because every task's mutable data is sole-owned, a table's copy-on-write split and its internal
+  bookkeeping are touched single-threaded and need no synchronization (§2,
+  value-representation §6.1). The only cross-task sharing is **frozen `const`s**, which are
+  immutable, so a concurrent *read* needs no synchronization — but a shared `const` does carry a
+  **lifetime count, and that count is atomic** (R274): the last task to drop it is the one that
+  frees it, and which task that will be is not known in advance. So the honest statement of the
+  cost is that cross-task `const` sharing is **two atomic operations**, one at each end, rather
+  than free; what it buys is that sharing by reference remains sound without copying, which is the
+  taxonomy §2.1 depends on. The runtime obligations are therefore two: the **spawn and await
+  boundaries act as synchronization points** (where the eager copy and the taken mark, §2.3, are
+  established), and the **lifetime count is atomic** while nothing else in the runtime interior
+  needs to be. No locks appear anywhere.
 - **No lock or await deadlocks.** There are no locks (aggregation is return-and-fold, §5, not
   shared-memory
   locking), so no lock-ordering deadlock exists. Awaiting cannot deadlock either: promises are
@@ -549,9 +558,13 @@ structurally prevent:
   in a long uninterruptible computation cancels only when it next reaches such a point, so
   cancellation is prompt but not instantaneous — and a task that never suspends never cancels,
   which is the same carve-out as the logic-bug hang. **Unconditional kill** (BEAM's
-  `Process.exit(:kill)`) does not exist and is **extremely unlikely** ever to (R120): the Go
-  backend cannot kill a goroutine, and the model disfavors it regardless; only a backend
-  change could reopen the question.
+  `Process.exit(:kill)`) does not exist and is now **foreclosed by the model rather than by the
+  backend** (R120, reaffirmed by R273). Owning the scheduler means killing a task is
+  *implementable*; it is still refused, because a killed task cannot run its defers — which makes
+  it incompatible with structured lifetime (§6) and with deterministic destruction
+  (value-representation §6, R274), where every scope exit is also a release point. The pivot did
+  not weaken this ruling; it turned a limitation into a consequence, which is stronger standing.
+  Reopening it would mean giving up prompt cleanup, not acquiring a capability.
 
 ---
 
@@ -560,13 +573,19 @@ structurally prevent:
 **Resolved: no per-task time or memory limits.** The language provides no built-in way to bound a
 task's running time or memory. A **time** limit is redundant: it is cancellation on a timer, and
 cancellation already exists (§4, §6), so "time-limit a task" is a library pattern that races the
-task against a timer and cancels the loser, not a language primitive. A **memory** limit is
-impractical on the runtime: the Go garbage collector is global and does not partition the heap per
-green thread, so a per-task memory ceiling would require a custom allocator, a large cost for a
-rare need. (Comptime's separate memory ceiling, functions spec §5.5, is unrelated: comptime runs
-in the compiler's own evaluator, which the compiler controls; runtime tasks allocate through Go's
-GC, which it does not.) A task can therefore hang or over-allocate through a logic bug (§7); that is
-an accepted cost, mitigated by writing yield points and correct termination, not by a forced limit.
+task against a timer and cancels the loser, not a language primitive. A **memory** limit buys
+nothing a per-task heap could deliver, and the reason changed with the memory model (R274).
+Previously the obstacle was mechanical: a global tracing collector does not partition the heap per
+green thread, so a per-task ceiling meant a custom allocator. Reference counting removes that
+obstacle and the motivation with it — **there is no global heap phase to partition in the first
+place**. Counting is per-object and performed by whichever task drops the last reference, with no
+collection cycle, no stop-the-world, and no shared mark state, so partitioning has nothing left
+to buy: a task already pays for its own allocations as it makes them, and a *ceiling* on that
+would be an accounting feature, not an isolation one. (Comptime's separate memory ceiling,
+functions spec §5.5, remains unrelated and remains justified: the evaluator is counting
+allocations it performs itself, as a sandbox bound, which is a different purpose from isolating
+peers.) A task can therefore still hang or over-allocate through a logic bug (§7); that is an
+accepted cost, mitigated by writing yield points and correct termination, not by a forced limit.
 
 Open:
 
@@ -589,8 +608,9 @@ Open:
   remains open is only `awaitAsCompleted`'s interaction with fail-fast cancellation.
 - *(**Cancellation semantics: resolved by R115** — §6.1: cooperative,
   suspension-point-delivered, refused-on-entry, observable-never-stoppable, defers
-  uncancelled. What remains is implementation only: how the unwinding runs `defer` in
-  emitted Go, compiler spec §11.)*
+  uncancelled. The implementation question that stood here is also settled: the unwinding is
+  **explicit propagation we emit**, not a host unwinder, and the defer lowering is one lowering
+  rather than two (compiler spec §7.3, R273).)*
 - *(**Task-local capability scoping: resolved by R112/R118** — the task-root entry below;
   `spawn f() use (X)` is the scoping mechanism.)*
 - **Backpressure and scheduling controls.** Whether spawning over a large collection bounds
@@ -611,5 +631,7 @@ Open:
 - **Channels: deferred**, not necessary; tasks communicate by arguments in (deep-copied)
   and results out (moved at `await`), and the collecting surface is `await` over a stream
   (await §1.1).
-- **Backpressure and scheduler tuning: deferred**; the Go scheduler underneath is the
-  alpha's answer.
+- **Backpressure and scheduler tuning: deferred** — and now deferred onto **our own**
+  scheduler (R273), so this is work the project owns rather than a borrowed default to lean on.
+  The alpha's answer is a straightforward work-stealing scheduler; the tuning question is real
+  and is tracked with the runtime, not here.

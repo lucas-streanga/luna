@@ -206,11 +206,13 @@ everything (§6).
 
 **An unused import is a compile error** (R159, the sibling of the unused-binding rule,
 variables §4.1): a *selective* import none of whose names are used, or a *bare* import
-none of whose dumped names are used, is rejected. Beyond the Go alignment that forces
-both rules (compiler §1.7's no-ICE contract; Go rejects unused imports), this one earns
-its keep independently: a phantom import is a phantom **dependency edge**, and the
-interface-hash cache (build-cache §1) would rehash the importer on every interface
-change of a module it never uses.
+none of whose dumped names are used, is rejected. The rule stands on its own ground, which
+it always did: a phantom import is a phantom **dependency edge**, and the interface-hash
+cache (build-cache §1) would rehash the importer on every interface change of a module it
+never uses. R159 also noted that the backend of the day rejected unused imports, so the
+rule cost nothing to align with — that was **corroboration, never the cause**, and it
+retires with that backend (R273). Go remains worth citing as precedent for the choice
+being liveable in practice, which is a different claim from its being forced.
 
 ---
 

@@ -21,8 +21,8 @@ There is no separate function-declaration namespace, and no overloading (unions 
 what overloading would, per the language overview).
 
 A `fn` value is, at runtime, a code pointer plus a captured environment (§2). Its `lval`
-is an ordinary value (logically 16 bytes, physically 24 under the Go hosting —
-value-representation §1.1): the `typeid` identifies the specific function type (signature
+is an ordinary value, **16 bytes** (value-representation §1): the `typeid` identifies the
+specific function type (signature
 plus errorability, §3, §4), and `dataPtr` refers to the closure block
 (function-representation §1). No function-specific `lval` flag bits exist: what
 distinguishes function types lives in the **type** (signature, errorability, §7), and what

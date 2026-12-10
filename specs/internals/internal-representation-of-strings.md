@@ -14,80 +14,116 @@ included here only because they fall out of the representation.
 - **Always valid UTF-8.** Validity is established once, at ingress (§8), and every
   internal operation preserves it, so no operation re-validates. Arbitrary byte data
   is `bytes`' job (bytes spec), never a string's.
-- **Common operations are cheap.** Copy, pass, compare-common-cases, slice, and
-  short-string creation are all O(1) or near it.
+- **Common operations are cheap.** Copy, pass, compare-common-cases, and short-string
+  creation are all O(1) or near it. **Slicing is not on that list** (R274.2): a slice
+  allocates and copies, which is the one cost this representation deliberately pays —
+  §7 prices it.
 - **No interning.** A string's identity is its contents; there is no canonical form
   and no global string table. This keeps the model a plain immutable value and keeps a
   string's birth cheap. (Content-based fast paths, and interning as an internal
   optimization, can be added later without changing this surface; see §11.)
-- **Go GC owns lifetime.** There is no manual refcounting and no manual free. Every
-  non-static allocation is Go-managed and reclaimed normally. (Refcounting is rejected
-  by review, not omitted by oversight — §11.1, R169.)
+- **Reference counting owns lifetime** (R274), and for strings it is **complete**: the
+  refcount-completeness theorem of §11.1 is no longer a reserved curiosity but the
+  operative rule, and R274.2 strengthens it past needing an argument at all. A string
+  has **no heap edges**: an inline string references nothing, and a block string *is*
+  its bytes (§2). There is no graph to be acyclic, so there is no cycle collector, no
+  tracing collector, and no backup GC behind the count — not by analysis, but because
+  the only thing a string can point at is nothing.
 
 ---
 
 ## 2. Representation
 
 A string is one of two things: **inline in the `lval`** (tier 1), or a pointer to a
-16-byte **descriptor** behind `dataPtr` (everything else). The single most important
+**string block** that holds the bytes themselves (tier 2). The single most important
 consequence is a branch: every operation that reads a string's bytes must first ask
-"inline, or pointed-to?" before it touches `dataPtr`. That check sits *above* the
-descriptor's own tag.
+"inline, or pointed-to?" before it touches `dataPtr`. That branch survives from the
+original design; what it points at has changed.
 
 ### Tier 1: inline in the `lval`
 
 A string of up to **8 UTF-8 bytes** lives entirely in the `lval`, with **zero
 allocation**. The bytes occupy `dataPtr`; the string-inline field of the `lval`
 (value-representation §2.2) marks the string inline and holds its length (0..8). `""`
-is just an inline string of length 0, so it needs no allocation, no descriptor, and
+is just an inline string of length 0, so it needs no allocation, no block, and
 no null-pointer special case. This tier carries the bulk of real string traffic:
 short ASCII identifiers and keys (`id`, `name`, `type`), single ASCII characters from
 `codepoints()`, small tags, and one or two multi-byte codepoints.
 
-### Tiers 2+: the descriptor
+### Tier 2: the string block — one allocation (R274.5)
 
-Anything longer than 8 bytes is a descriptor, a tagged union over two `kind`s. The
-tag plus a flag occupy spare bits (the high byte of the length word; 56 bits of
-length is 72 PB, far more than any real string), so the descriptor stays 16 bytes.
+Anything longer than 8 bytes is a pointer to **one** heap object:
 
-| kind | Layout | Owns bytes? | Lifetime |
-|-|-|-|-|
-| `owned` | `{length, ptr}` where `ptr` is a Go `[]byte` this string owns | yes | Go GC |
-| `borrowed` | `{length, ptr}` where `ptr` points *into* another string's buffer | no | Go GC via the parent (§7) |
+```
+stringBlock:
+  count   atomic i32   // signed; sign carries immortality (value-representation §6.1)
+  length  u32          // byte length
+  bytes   …            // the UTF-8 bytes, inline, immediately after the header
+```
 
-A single flag distinguishes them: **`isBorrowed`** marks a non-owning slice, which
-matters only to `copy` (§7). Neither kind participates in any global table; a string's
-identity is its contents, nothing more.
+There is **exactly one kind**, and the `lval`'s payload points at the block directly.
+A string therefore *is* its bytes, with a header on the front.
 
-Descriptor-SSO (inlining up to 15 bytes *in the descriptor* to skip the buffer
-allocation) is deliberately **not** included. Tier-1 inline already removes the
-allocation for the smallest strings, which is the steep part of the curve;
-descriptor-SSO would only turn two allocations into one for the 9..15-byte band, and
-would add a fourth representation to branch on. It is left as a possible later
-optimization behind the same inline-versus-pointed-to branch (§11).
+**Why one object and not two.** The original design made a long string **two** heap
+objects: a 16-byte descriptor `{length, ptr}` behind `dataPtr`, plus the buffer it
+pointed at. Under reference counting that is wrong in two ways at once. The **count has
+no home** — the descriptor/buffer split named no field for one — and the descriptor
+holds an *edge* to its buffer, so §1's claim that a string has no heap edges would be
+false and the string graph would be a two-level tree. Fusing them fixes both: the
+theorem becomes literally true, and a **dependent load disappears from every
+long-string read**, since reaching the bytes no longer means reading a pointer to find
+them.
+
+**No capacity is stored, because strings never grow.** That is the invariant, stated as
+an invariant rather than as a field list, because the one exception needs it: the
+allocation's extent is recoverable from `length`. The exception is `build()`
+(string-builder §5), whose buffer grew geometrically and whose allocation therefore
+exceeds the built string's length — see §11 for what that costs and what must be
+preserved.
+
+A string block participates in no global table; a string's identity is its contents,
+nothing more.
+
+**Descriptor-SSO reopens** (§11). It was rejected for adding "a fourth representation to
+branch on," and with the descriptor gone there is no fourth representation to add — the
+9..15-byte band's second allocation could disappear for free. The stated ground is gone,
+so the question wants re-deciding rather than inheriting.
 
 ---
 
 ## 3. Memory management
 
-Go's garbage collector owns every non-static allocation. Because strings are
-immutable, a value copy is just a copy of the `lval` (logically 16 bytes;
-value-representation §1.1) — its `dataPtr` now refers to the same descriptor; no
-refcount, no COW, no duplication. The descriptor
-and any owned buffer stay alive as long as some `lval` reaches them, and are reclaimed
-when none does.
+**Reference counting, and nothing behind it** (R274). Because strings are immutable
+there is no copy-on-write and nothing to protect against, so a value copy is a copy of
+the 16-byte `lval` plus — for a tier-2 string — **one increment**. A drop is one
+decrement, and at zero the block is freed: one deallocation, no walk, nothing to
+release in turn.
 
-- **Inline (tier 1)** strings own nothing: the bytes are in the `lval`, and copying
-  the `lval` copies the string.
-- **`owned`** buffers are Go `[]byte`; GC reclaims them.
-- **`borrowed`** slices hold an interior pointer into a parent buffer. Go's GC keeps
-  the *entire* parent backing array alive as long as the interior pointer is
-  reachable, so a slice never dangles. It also means a small slice pins its whole
-  parent until the slice dies (§7).
+- **Inline (tier 1)** strings own nothing and cost nothing: the bytes are in the `lval`,
+  copying the `lval` copies the string, and there is no count to touch. This is the bulk
+  of real string traffic, which is why the count's cost lands where strings are large
+  enough for it not to dominate.
+- **Tier 2** is the block: a copy increments, a drop decrements, zero frees.
+- **Immortal strings touch no count at all** — literals and comptime-folded strings
+  (value-representation §6.1), which is most of what gets shared across tasks and is
+  therefore the mitigation that actually reaches the contention case §11.1 worries about.
 
-This deletes the two hardest problems from the original draft: there is no
-finalizer-driven free, and no shared-pointer free-ordering question, because nothing
-is manually freed.
+Two properties follow, and both are stronger than what the original design had:
+
+- **Freeing is exact and prompt.** A string dies when its last holder lets go, at a
+  determinate point, rather than whenever a collector next runs.
+- **There is no pinning and no parent retention.** A string references no other string
+  (§1), so no string can keep another alive. The original design's one memory pathology
+  — a small slice holding its whole parent buffer alive — **cannot occur**, because
+  slices no longer share buffers at all (§7, R274.2).
+
+The two hardest problems of the original draft stay deleted, and for the same reason as
+before plus one: there is no finalizer-driven free, no shared-pointer free-ordering
+question, and now no interior pointer anywhere in the representation.
+
+**The counts are atomic** (value-representation §6.1), because immutable strings are
+exactly the values safe to share by reference across tasks and either sharer may be the
+one to drop last. §11.1 states the objection to that in its sharpest form and answers it.
 
 ---
 
@@ -114,13 +150,13 @@ empty string. Everything that would have gone in one is handled by tier-1 inline
 instead:
 
 - **The empty string `""`** is an inline string of length 0. No allocation, no
-  descriptor, and no null pointer to guard against, because an inline string
+  block, and no null pointer to guard against, because an inline string
   dereferences nothing.
 - **Single ASCII characters** (from `codepoints()`, `bytes()`, and the like) are
   inline strings. Producing one allocates nothing and compares in O(1) (§6), which is
   exactly what a static ASCII set was for.
 - **Small non-English strings** (a few 2..4-byte codepoints) are inline when they fit
-  in 8 bytes, and `owned` otherwise.
+  in 8 bytes, and a block otherwise.
 
 A per-codepoint static table would also have been the wrong tool regardless: there are
 ~150,000 assigned scalar values, mostly cold, and "one character" as a user means a
@@ -148,34 +184,78 @@ fn equal(a: string, b: string): bool {
   strings hit a full O(n) `memcmp`, and even then unequal strings usually differ in
   the first few bytes, so the walk rarely runs to completion in practice.
 
-An optional cached hash (stored in the owned buffer's header, not in the 16-byte
-descriptor) can add an O(1) reject before the `memcmp` for long strings. Deferred
-(§11).
+An optional cached hash, stored in the block header's padding (§2), can add an O(1)
+reject before the `memcmp` for long strings. Still deferred (§11) — with one new fact
+worth knowing before deciding: that padding has **two candidate tenants and room for
+one**. A 32-bit hash fits and a 64-bit one does not, and the competitor is the
+allocation-extent byte that keeps `build()` O(1) (§11). Picking either decides the
+other, which §11 records.
 
 ---
 
-## 7. Slicing
+## 7. Slicing copies (R274.2)
 
-The rule is one invariant, by representation family:
+**There is no borrowed tier.** Every string is inline or a block (§2), and a slice is a
+new string holding its own bytes:
 
-- **Slice of a buffer-backed string** (`owned` or `borrowed`) produces a
-  `borrowed` slice: a descriptor with the parent's `ptr` advanced by the offset and
-  the new length. O(1), non-copying. Go's interior-pointer GC keeps the parent buffer
-  alive (§3).
-- **Slice of an inline string** stays inline (a copy of at most 8 bytes). There is no
-  buffer to borrow, and a sub-span of an inline string always fits inline, so this
-  case copies, trivially.
+- **Slice at or under 8 bytes** is **inline**: zero allocation, a few bytes moved. This
+  covers most delimiters, fields, and short tokens outright, and it is why the cost
+  below is narrower than it first sounds.
+- **Slice over 8 bytes** allocates a fresh block and copies the span into it.
 
-In short: slicing something inline stays inline by copy; slicing something
-buffer-backed borrows.
+So `slice` is **O(n) in the slice length**, not O(1), and so is everything built on it.
 
-Because a `borrowed` slice pins its whole parent, a small slice of a huge string keeps
-the huge buffer alive. The escape hatch is the **`copy`** operator (from the variables
-spec): `copy sliced` allocates a fresh `owned` buffer holding just the slice's bytes and
-drops the interior pointer, so the parent can be collected. On any non-borrowed string
-`copy` is effectively a no-op: inline strings already carry their own bytes, and an
-immutable buffer shared by pointer is indistinguishable from a duplicate, so there is
-nothing to deep-copy.
+### Why, and why now
+
+Under a tracing collector the borrowed tier was invisible machinery: an interior pointer
+into the parent's buffer, no count, and the collector kept the parent alive for free. A
+slice cost one descriptor, and the retention it caused was a documented footgun with
+`copy` as the escape hatch.
+
+Reference counting removes every part of that. A borrowed tier would need an **explicit
+reference to the parent**, a **count on it**, and a **drop path** — so it stops being
+free at exactly the moment its hazard stops being theoretical. And the hazard was always
+the real motive: a slice keeps its *whole parent* alive for as long as the slice lives,
+which under deterministic destruction becomes a retention bug a user can observe and
+reason about, and cannot fix without knowing to reach for `copy`. Specifying the borrowed
+tier under reference counting costs more than deleting it does.
+
+The construction use case it was partly serving has a better answer already in the
+language: `stringBuilder`.
+
+### What deleting it buys
+
+1. **§1's no-heap-edges claim becomes true**, and with it the refcount-completeness
+   theorem (§11.1) stops needing an acyclicity argument at all. This requires R274.5's
+   fused block *as well* — a separate descriptor would still hold one edge to its buffer
+   — which is why the two decisions are one.
+2. **`copy` loses its string role entirely** and becomes a universal no-op on strings.
+   That deletes a required idiom from the user's vocabulary, and it dissolves R169's
+   worry about "promoting `copy` from optimization to memory-correctness obligation":
+   there is no obligation left to promote.
+3. **A flag bit is freed** — `isBorrowed` is gone.
+4. **Unbounded parent retention, the one memory pathology strings had, is gone by
+   construction** rather than by discipline.
+
+### What it costs, priced honestly
+
+This is a real regression and the ruling does not undersell it. `slice` goes **O(1) →
+O(n)**, and with it `before` / `after` / `between`, the `trim` family, `split`, and
+`lines` over an in-memory string: each piece is now an allocation and a copy. The worst
+realistic case is line- or field-oriented processing of a large in-memory string, which
+goes from one buffer plus N descriptors to **N buffers**.
+
+Two things bound the damage, and both are load-bearing:
+
+- **Pieces at or under 8 bytes allocate nothing** (above) — the inline tier absorbs the
+  common shapes.
+- **Streaming sources were never borrowing.** `lines(fd)` reads from a descriptor and
+  already materializes each line, so the idiomatic large-input path (io §6, and the
+  `tree-grep` example) is **unaffected**. The regression is confined to code that loads a
+  large string into memory and then takes many pieces of it.
+
+`trim` is the entry worth a second look when reading the API: trimming a large string was
+O(1) and is now a full copy of what remains.
 
 ---
 
@@ -201,19 +281,28 @@ grapheme, and a single "character index" is the most common source of Unicode bu
 across languages, so Luna does not offer one. Nor is there a bare `length`: it is
 `byteLength`, because "length" silently means three different things.
 
-- **`byteLength`** returns the byte count. O(1), stored in the descriptor.
-- **`bytes()`** returns the raw UTF-8 bytes as borrowed views. For I/O, hashing, and
-  low-level work; the copying bridge to the `bytes` type is `toBytes()` (string-api §9).
+- **`byteLength`** returns the byte count. O(1): the inline-field length for a tier-1
+  string, the block header's `length` for a tier-2 one.
+- **`bytes()`** yields the raw UTF-8 bytes. Its elements are **`byte` scalars**, not
+  strings and not views of any kind — the earlier "borrowed views" wording was wrong even
+  before R274.2, since a `byte` is an inline scalar with nothing to borrow. The stream
+  holds its immutable source the way every string-derived stream does (stream §4, R105),
+  which is not a slice. For I/O, hashing, and low-level work; the copying bridge to the
+  `bytes` type is `toBytes()` (string-api §9).
 - **`codepoints()`** returns Unicode scalar values, one per element. The safe technical
-  unit: fixed meaning, no Unicode-version dependence. ASCII elements are inline strings
-  (zero allocation); non-ASCII elements are borrowed slices into the parent (O(1), no
-  per-element allocation).
+  unit: fixed meaning, no Unicode-version dependence. **Every element is inline, so the
+  whole view is allocation-free for all input** — a codepoint is at most **4** UTF-8
+  bytes and the inline tier holds **8**. The old wording promised zero allocation for
+  ASCII and borrowed slices for everything else, which was needlessly pessimistic: the
+  arithmetic never required a slice for any codepoint. R274.2 **improves** this view.
 - **`graphemes()`**, also spelled **`characters()`**, returns grapheme clusters, what a
   person points at as "a character," and is the correct unit for user-facing counting,
-  truncation, and cursor movement. Elements are borrowed slices. This is the one view
-  that depends on the bundled grapheme-break tables (§8). `characters()` never means
-  codepoints; if it meant codepoints, `"café"` with a combining accent would give a
-  surprising count.
+  truncation, and cursor movement. This is the **one view that genuinely regresses** under
+  R274.2, because a cluster has no length bound: ASCII, Latin-with-combining, and single
+  CJK clusters all fit inline, while a long ZWJ emoji sequence allocates per element. That
+  is an acceptable place to pay — grapheme iteration already does break-table lookups per
+  element (§8) and was never the cheap view. `characters()` never means codepoints; if it
+  meant codepoints, `"café"` with a combining accent would give a surprising count.
 
 Each view returns a **stream** — producers produce streams (R102, string-api §1) — and every
 string-derived stream is restartable for free, because its source is immutable (stream §4,
@@ -223,23 +312,32 @@ R105).
 
 ## 10. Performance summary
 
-- **Copy / pass:** O(1). Copy the `lval` (value-representation §1.1); inline bytes come
-  along, a descriptor is shared. No refcount (immutable), no COW.
+- **Copy / pass:** O(1). Copy the `lval` (value-representation §1); inline bytes come
+  along free, and a tier-2 string costs **one atomic increment** — zero for an immortal
+  string. No COW, because there is nothing to protect against.
 - **Creation (tiny, <= 8 bytes):** inline, **zero allocation**.
 - **Creation (generic, > 8 bytes):** allocate + copy + validate-at-ingress. No map,
-  no lookup, no lock.
+  no lookup, no lock. **One** allocation, not two (§2, R274.5).
 - **`==`:** O(1) on differing lengths, O(1) when both inline (masked word compare),
   O(n) `memcmp` only for two long strings, and typically far less than O(n) in
   practice since unequal strings differ early.
-- **Slice:** O(1) borrow (buffer-backed parents) or O(<=8) copy (inline parents).
-- **`copy` (detach):** O(n) over the slice's bytes; drops the parent pin.
+- **Read the bytes:** one dereference for a tier-2 string, none for inline. The fused
+  block removed a **dependent load** that the descriptor-plus-buffer split imposed on
+  every long-string read (§2).
+- **Slice:** **O(n) in the slice length** — inline and allocation-free at or under 8
+  bytes, an allocate-and-copy above it (§7, R274.2). This is the one entry that got
+  worse, and the API spec carries the per-function consequences (string-api §6).
+- **`copy`:** a **no-op** on every string. There is no parent to detach from.
 - **Joining:** O(n + m) per pairwise join; a result <= 8 bytes is inline. There is no
   concatenation operator (string §3, R27) — joining is interpolation, `join`, and the
   builder — and immutability makes a repeated pairwise-join loop O(n^2), so the builder
   (stringBuilder spec) is the accumulation tool.
-- **`byteLength`:** O(1). **`codepoints()` / `graphemes()` counting:** O(n).
-- **Memory:** inline removes allocation for the common tiny case entirely; borrowed
-  slices avoid copies at the cost of pinning parents until `copy`.
+- **`byteLength`:** O(1). **`codepoints()`:** allocation-free for all input.
+  **`graphemes()`:** allocation-free except for clusters over 8 bytes (§9).
+  Counting either is O(n).
+- **Memory:** inline removes allocation for the common tiny case entirely; a tier-2
+  string costs its bytes plus one header, with **no capacity slack** and **no parent
+  retention of any kind** (§3, §7).
 
 ---
 
@@ -247,55 +345,93 @@ R105).
 
 - **Concatenation builder type: resolved** — the builder exists in full (stringBuilder
   spec): a table wearing the `stringBuilder` protocol, single-owner, `build()` handing
-  its buffer to an owned string with the COW copy elided.
+  its buffer to a string with the COW copy elided.
 - **Interning, later and invisibly** (§4): if a comparison-heavy workload ever warrants
   it, the answer is a content-based fast path (the cached hash below) or invisible
   interning of a specific internal population (e.g. an interpreter's own identifiers),
   never a programmer-facing `intern()`. Deferred entirely for now.
-- **Descriptor-SSO** (§2): whether to add a representation that inlines 9..15 bytes in
-  the descriptor to skip the buffer allocation, versus leaving that band as `owned`. A
-  measurement-driven optimization, behind the existing inline-versus-pointed-to branch;
-  not needed for correctness.
-- **Cached hash** (§6): whether to store a hash in the owned buffer header for a faster
-  long-string `==` reject.
+- **How `build()` stays O(1)** against §2's derive-the-extent-from-length rule. **The
+  guarantee is not open; only the mechanism is.** stringBuilder §5 specifies `build()`
+  as O(1), sharing the buffer under copy-on-write so the builder stays usable and the
+  copy happens only on a later append — and **R99 retired `take()` on exactly that
+  ground** ("redundant under copy-on-write"), so weakening it would silently reopen a
+  closed ruling. The tension is precise: a builder's buffer **grows geometrically**, so
+  its allocation exceeds the built string's length, and that string cannot derive its
+  extent from `length` the way every other string can. Every string born of
+  interpolation, `join`, or slicing satisfies the rule; the one born of `build()` does
+  not. Several routes preserve the guarantee — record the extent or its size class in
+  the header's padding, which costs nothing and keeps `build()` flat; right-size by
+  realloc within a size class; or copy at exact size, which is the one route that costs
+  R99 its stated rationale and should be taken only deliberately. **Implementation
+  chooses; the guarantee is fixed.**
+- **Descriptor-SSO** (§2): whether to inline the 9..15-byte band to skip its
+  allocation. **Its stated ground for rejection is gone** — it was "a fourth
+  representation to branch on," and with the descriptor deleted there is no fourth
+  representation — so this wants re-deciding rather than inheriting its old answer.
+  Measurement-driven; not needed for correctness.
+- **Cached hash** (§6): whether to store a hash in the block header for a faster
+  long-string `==` reject. **It competes with the `build()` extent byte for the header's
+  padding** — a 32-bit hash fits, a 64-bit one does not — so these last three entries
+  are one decision, not three. That coupling is easy to miss and is the reason they are
+  listed together.
 
-### 11.1 The allocator review (R169): three optimizations rejected, one theorem kept
+### 11.1 The allocator review (R169): one theorem adopted, two rejections re-grounded
 
 Immutability invites owning the allocator, and the package was reviewed deliberately
 (R169): a dedicated string heap, deliberate close packing, and naive reference counting.
-All three are **rejected on the Go backend**. One fact from the review is a theorem and
-stays recorded.
+The third is now **the design** (R274) and the first two are **still rejected, on
+grounds that had to be rebuilt** — the originals rested on facts about a host collector
+that are no longer ours.
 
-- **A separate string heap solves a problem Go has already solved.** The premise —
-  strings are expensive to GC — mostly dissolves on this backend: a pointer-free
-  `[]byte` buffer lives in a **noscan span**, so the collector never scans string
-  bytes; it marks the 16-byte descriptor and sweeps. The marginal GC cost of strings
-  is near the floor with no new machinery. An actual private heap under Go means
-  arenas (experimental, stalled) or manual memory via `unsafe` — reintroducing
-  exactly the two problems §3 records deleting (finalizer-driven frees, free-ordering),
-  and the first unsafe memory anywhere in the system. (The JVM analogy points the same
-  way: no modern JVM has a separate string heap — the interned pool moved into the
+- **The refcount-completeness theorem — adopted.** The string reference graph is
+  **acyclic by construction**: immutability means no edge is ever added after birth, so
+  no cycle can ever form, and naive reference counting is therefore **complete** for
+  strings — no cycle collector, no tracing, no backup GC, ever. R169 recorded this as a
+  true theorem and reserved it for "a hypothetical self-hosted backend"; R273 and R274
+  are that backend, so the reservation is drawn. **R274.2 and R274.5 then strengthen it
+  past needing the argument at all**: with no borrowed tier and a fused block, a string
+  has *no heap edges*, so acyclicity is not proved but observed. R169's own phrasing —
+  "an owned buffer references nothing" — turns out to have assumed this shape already.
+
+  **The objection R169 raised against counting was correct, is conceded in full, and is
+  answered rather than denied.** It had two halves, and both still bite: a refcount is
+  an inc/dec on **every `lval` copy and drop**, the most frequent operation in the
+  runtime; and because immutable strings are exactly the values safe to share by
+  reference across tasks, the counts must be **atomic** — cross-core contention on every
+  shared hot string. Neither cost is disputed. What changed is the other side of the
+  ledger: the collector those costs were being compared against is gone, so "purchased
+  for a collector we do not need" no longer applies, and counting is not an addition but
+  the mechanism itself. The residual contention is **purchasable later and per-object**,
+  by techniques needing no language rules — immortal literals (which is most of what
+  gets shared, §3), count elision for non-escaping scope-local pairs, biased reference
+  counting, a copy-instead-of-share threshold for small strings — whereas the semantic
+  complexity of a non-atomic scheme would have had to be in the language from the start.
+  Simplicity now, measurement later, in that order and on the record
+  (value-representation §6.1).
+
+- **A separate string heap — rejected, re-grounded.** The original premise was that the
+  problem was already solved for us: a pointer-free buffer lived in a collector's
+  unscanned span, so string bytes were never scanned and the marginal cost was near the
+  floor. **That argument is gone entirely** — there is no such collector — and so are
+  its two backup grounds, which were equally host-specific: arenas being experimental
+  and stalled, and manual memory meaning "the first unsafe memory anywhere in the
+  system," neither of which is true of the current host language, where an arena is safe
+  ordinary library code. So the rejection needed a new reason and it has a good one:
+  **R274.2 and R274.5 already bought most of what a private heap was going to buy.**
+  Every string buffer is independently owned, freed at a deterministic point, and fused
+  with its header, so a string *is* one allocation with no sharing, no pinning, and no
+  parent retention. A dedicated heap would be optimizing an allocation pattern that is
+  already single-object and already exactly-lived. (The JVM analogy still points the
+  same way: no modern JVM has a separate string heap — the interned pool moved into the
   ordinary heap in Java 7 — and the live feature, G1 string *deduplication*, is
-  GC-time invisible interning: this file's §4 stance, not a heap.)
-- **Deliberate close packing** rides on the same allocator ownership and degrades §7:
-  a borrowed slice today pins one parent buffer, with `copy` as the escape hatch;
-  packed into an arena it pins the whole arena, promoting `copy` from optimization to
-  memory-correctness obligation.
-- **The refcount-completeness theorem — true, kept, and rejected.** The string
-  reference graph is **acyclic by construction**: an inline string references
-  nothing, an owned buffer references nothing, and a borrowed slice references
-  exactly one buffer that existed before it. Immutability means no edge is ever
-  added after birth, so no cycle can ever form — naive reference counting is
-  therefore **complete** for strings: no cycle collector, no tracing, no backup GC,
-  ever. That is a real theorem, and it stays recorded here for a hypothetical
-  self-hosted backend. It is rejected today because it buys nothing and costs on the
-  hottest path: under Go the GC already owns lifetime (and noscan spans already make
-  strings cheap to collect, above), so a refcount would be pure addition — an
-  inc/dec on **every `lval` copy and drop**, the most frequent operation in the
-  runtime — and because immutable strings are exactly the values safe to share by
-  reference across tasks, the counts would have to be **atomic**: cross-core
-  contention on every shared hot string, purchased for a collector we do not need.
-  "No refcount" (§1, §3) stays load-bearing.
+  invisible interning: this file's §4 stance, not a heap.)
+- **Deliberate close packing — rejected, and now moot from both directions.** Its
+  argument was never about the collector, which is why it survives untouched: packing
+  strings into an arena means a small live string pins the whole arena, "promoting
+  `copy` from optimization to memory-correctness obligation." That reasoning is
+  backend-independent and still correct. R274.2 makes it moot from the other side as
+  well — there is no pinning left to worsen and `copy` is now a no-op on strings (§7),
+  so the obligation the objection feared cannot be created at all.
 
 Not on the rejected list, because it was never a proposal: tier-1 inline (§2) — the
 review's fourth candidate was already this spec's ruled representation, flag bits and

@@ -2,12 +2,21 @@
 
 `defer` schedules cleanup to run when the **enclosing block** is left, by any path: falling off
 the end, `return`, `break`, `continue`, or a **panic** unwinding through it. It is Luna's
-deterministic resource-cleanup mechanism: the way a file is closed, a lock released, or a handle
-freed exactly once, at a known point, regardless of how control leaves the block. It exists
-because garbage collection is non-deterministic (value-representation §6): the GC eventually
-frees memory, but it does not promise *when*, so a resource that must be released promptly (a
-file descriptor, a socket, a lock) needs an explicit, deterministic release. `defer` is that
-release.
+deterministic resource-cleanup mechanism: the way a file is closed, a lock released, or a
+transaction committed exactly once, at a known point, regardless of how control leaves the
+block.
+
+It exists because **`defer` orders actions, not releases** (R274). Memory release is already
+automatic and already prompt — reference counting frees a value when its last holder lets go
+(value-representation §6), so nothing here is compensating for a collector that will not say
+when. What no count can infer is the *action* a resource wants performed on the way out:
+closing a descriptor, finishing a sink, committing or rolling back, flushing a buffer where a
+failed flush must be reported, logging that a scope was left. Those are decisions about
+meaning, not about memory, and the runtime cannot derive them from a reference graph. `defer`
+is where the program states them.
+
+The two mechanisms compose rather than overlap: releasing a value's memory is the count's job
+and needs no syntax, while what to *do* before it goes is `defer`'s and has no default.
 
 ```luna
 let f = openFile('data.log', .{read});
@@ -170,9 +179,13 @@ the root. Nothing is invented — the machinery is R110's.
 
 ## 7. What `defer` is and is not
 
-- **It is deterministic cleanup**, running at a known point (block exit), unlike GC finalization,
-  which runs at an unknown later time. Resources needing prompt release use `defer`; memory alone
-  needs nothing (the GC handles it).
+- **It is scheduled cleanup**, running at a known point (block exit) — as opposed to a
+  finalizer, which in languages that have them runs at an unknown later time and is the pattern
+  this spec's design avoids. Luna has no finalizers; a value's *memory* is released by its
+  reference count, promptly and with no syntax (value-representation §6), and `defer` carries
+  the **actions** a count cannot infer (§preamble). So "memory alone needs nothing" remains true,
+  for a better reason than before: not because a collector will handle it eventually, but
+  because the release is already exact.
 - **It is structured**, it runs on the way *out* of an enclosing block, never jumping to an
   arbitrary location. Like the rest of the language's control flow, there is no `goto`
   (control-flow spec §3); `defer` only ever runs enclosing-block cleanup in LIFO order.

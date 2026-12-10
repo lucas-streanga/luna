@@ -26,8 +26,8 @@ reference type like `rational`, one allocation, immutable like every scalar.
 §7's open). No `complex` over `float` (a storage optimization for large arrays, an
 audience Luna does not serve), none over the exact types (Gaussian rationals have no
 practical audience), and no parameterization mechanism to express either. One
-component type also keeps the backend story trivial: `complex` is Go's native
-`complex128`, boxed (compiler §7.5).
+component type also keeps the representation simple: `complex` is a boxed `complex128`
+(compiler §7.5).
 
 `complex` is its own family (numeric-tower §3): no implicit widening, no
 mixed-family arithmetic — `z + 1.0` is a compile error; construct or convert the
@@ -88,7 +88,8 @@ const magnitude = fn (z: complex): double => {};    // total: |z| = √(a² + b�
   `3.0-4.0i`) is deferred until it earns grammar — and it would need real grammar:
   the naive `-3-4i` cannot typecheck under the family rules (`3` is `int`, `4i`
   would be `complex`, and cross-family arithmetic is explicit), so a literal form
-  means either untyped-constant machinery (Go's answer, rejected as a mechanism) or
+  means either untyped-constant machinery (Go's answer to the same problem, rejected here as a
+  mechanism) or
   a single fused lexical form. The constructor makes the question idle.
 - **`parseComplex(s: string): complex!`** — the text boundary (the R106 `parse*`
   contract): accepts the canonical form (§5) plus a bare real (`"3.0"`) or bare

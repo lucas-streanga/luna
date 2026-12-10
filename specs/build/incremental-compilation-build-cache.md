@@ -7,10 +7,12 @@ version namespacing, and the eviction and sharing model. It is a companion to th
 (which defines the phase pipeline the cache plugs into); section references of the form "compiler
 spec §N" point there.
 
-The **bundled** Go toolchain's own build cache is rooted **under the same `$HOME/.lunalang/`
-directory** (R233, compiler spec §0.1), not the user's default `GOCACHE`: the two layers compose
-(compiler spec §1.8) and are Luna's to evict together, and a bundled toolchain writing to a cache
-Luna does not own would leak build state the eviction model below cannot see.
+There is **one cache layer, and it is this one** (R273). While codegen was borrowed, a second
+cache sat beneath this one — the host toolchain's, which R233 rooted under the same
+`$HOME/.lunalang/` directory so the two could be evicted together. Owning codegen means the
+per-module artifact cache *is* Luna's, so the composition problem and the foreign-cache eviction
+hazard both disappear rather than being managed: nothing writes build state this eviction model
+cannot see, because nothing else writes build state.
 
 The design turns on the cache key, which must be **correct** (never serve a stale artifact) and
 **cheap** (avoid `open()` on the hot path).
@@ -175,7 +177,7 @@ the remedy is a manual full rebuild (`--clean`), which the cache cannot infer on
 ## 3. The cache is namespaced by compiler version **and target**
 
 Cache entries are stored under a namespace stamped by **compiler version and compile target**
-(R149). Version, because a new compiler may emit different Go or different artifacts for
+(R149). Version, because a new compiler may emit different code or different artifacts for
 identical source — and "version" covers the toolchain's **bundled data** too (the tzdb, R133;
 the pinned PCG algorithm, R139), since both feed comptime results. Target, because R138 made
 platform facts *target facts that fold at comptime*: the same module compiled for two targets
@@ -270,8 +272,7 @@ decision ever rests on a frail timestamp guess.
   the same extraction. What remains open is only the byte-level serialization details.
 - **Eviction tuning and cache-directory layout.** The exact default size cap, the on-disk layout
   of the version-namespaced cache directory, and whether the age threshold and size cap adapt to
-  available disk, pending implementation experience. R233 fixes the *root* only — the bundled
-  toolchain's `GOCACHE` lives under `$HOME/.lunalang/` — leaving open where it sits relative to
-  the version-namespaced artifact tree and whether Go's cache is evicted on the same schedule as
-  Luna's (§4.2's age threshold was designed against artifacts this cache writes, not against a
-  second cache written by a tool it invokes).
+  available disk, pending implementation experience. **This open item got smaller** (R273): its
+  harder half was a second cache written by an invoked toolchain, which §4.2's age threshold was
+  never designed against, and there is no longer a second cache. What remains is tuning over
+  artifacts this cache writes itself.
